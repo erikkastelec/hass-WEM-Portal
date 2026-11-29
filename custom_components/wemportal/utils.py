@@ -56,7 +56,11 @@ def uom_to_device_class(uom):
 
     # see: <https://developers.home-assistant.io/docs/core/entity/sensor/#available-device-classes>
     return {
-        "%": SensorDeviceClass.POWER_FACTOR,
+        # NOTE: "%" is intentionally not mapped to POWER_FACTOR. HA treats
+        # POWER_FACTOR as a dimensionless 0..1 ratio: it hides the "%" unit
+        # in the UI and formats the value as a decimal (e.g. 0 -> "0,0"),
+        # which is wrong for generic percentage sensors like the mixing
+        # valve position, pump speed or valve opening degrees.
         UnitOfTemperature.CELSIUS:                  SensorDeviceClass.TEMPERATURE,
         UnitOfTemperature.KELVIN:                   SensorDeviceClass.TEMPERATURE,
         UnitOfEnergy.KILO_WATT_HOUR:                SensorDeviceClass.ENERGY,
