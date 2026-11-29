@@ -24,6 +24,19 @@ def _parse_value(raw_value: str, name: str) -> tuple[float | str | None, str | N
     """Split a value cell like "12,5 °C" into its value and unit."""
     number, _, unit = raw_value.partition(" ")
     lowered = raw_value.lower()
+    if "mischventil" in name:
+        # Mixing valve position is always a whole-number percentage. The
+        # portal can briefly report text states like "STOP" or "OFFEN"
+        # (rarely, e.g. after a heat pump reboot) or placeholders such as
+        # "--". None of those is a valid position, so report the valve as
+        # closed (0 %). The unit is always "%", never None.
+        try:
+            value: float | int = float(number.replace(",", "."))
+        except ValueError:
+            value = 0
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        return value, "%"
     if lowered in BOOLEAN_OFF_STRINGS:
         value, unit = 0.0, None
     elif lowered in BOOLEAN_ON_STRINGS:
