@@ -31,6 +31,7 @@ from .const import (
     DEFAULT_CONF_MODE_VALUE,
     DEFAULT_CONF_SCAN_INTERVAL_VALUE,
     SLOW_UPDATE_INTERVAL,
+    STATISTICS_MODULE_PROBE_LIMIT,
     STATISTICS_MODULE_TYPE,
 )
 from .exceptions import (
@@ -639,8 +640,9 @@ class WemPortalApi:
                         
                         self._log_request_success(request)
                         self.statistics_groups.setdefault(device_id, set()).add(group_id)
+                        unit = stats_resp.get("Unit")
                         values = stats_resp.get("Values", [])
-                        if not values:
+                        if not values or not unit:
                             continue
 
                         # The last entry is this year's running total
@@ -650,7 +652,7 @@ class WemPortalApi:
                             sensor_name,
                             values[-1].get("Value", 0.0),
                             "mdi:lightning-bolt",
-                            unit=stats_resp.get("Unit", "kWh"),
+                            unit=unit,
                             device_class="energy",
                             state_class="total_increasing",
                         )
@@ -684,11 +686,18 @@ class WemPortalApi:
         """Return the index of the device module that has the statistics, if any."""
         # Which device module has them differs per installation, so try each once
         if device_id not in self.statistics_modules:
-            for module_index in self.statistics_module_candidates.get(device_id, []):
+            candidates = self.statistics_module_candidates.get(device_id, [])
+            probe_indexes = list(dict.fromkeys([*candidates, *range(STATISTICS_MODULE_PROBE_LIMIT)]))
+            for module_index in probe_indexes:
                 try:
-                    await self._read_statistics(device_id, module_index, group_id)
+                    resp = await self._read_statistics(device_id, module_index, group_id)
                 except WemPortalError as exc:
                     _LOGGER.debug("Device module %s has no statistics: %s", module_index, exc)
+                    continue
+                # Some indexes answer 200 with an empty, unit-less placeholder
+                # instead of erroring; only accept a module with a real series.
+                if not resp.get("Unit") or not resp.get("Values"):
+                    _LOGGER.debug("Device module %s returned placeholder statistics, skipping", module_index)
                     continue
                 self.statistics_modules[device_id] = module_index
                 break
