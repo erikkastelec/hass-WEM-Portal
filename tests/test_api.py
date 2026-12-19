@@ -15,7 +15,12 @@ from custom_components.wemportal.const import (
     API_LOGIN_URL,
     SLOW_UPDATE_INTERVAL,
 )
-from custom_components.wemportal.exceptions import ForbiddenError, WemPortalError
+from custom_components.wemportal.exceptions import (
+    AuthError,
+    ForbiddenError,
+    MaintenanceError,
+    WemPortalError,
+)
 from custom_components.wemportal.scraper import WemPortalScraper
 from custom_components.wemportal.wemportalapi import WemPortalApi
 
@@ -67,6 +72,46 @@ async def test_api_login_failure(
     api = WemPortalApi("test", "test", session)
 
     with pytest.raises(ForbiddenError):
+        await api.api_login()
+
+    assert api.valid_login is False
+
+
+MAINTENANCE_RESPONSE = {
+    "Status": 8000,
+    "Message": "WEM-Portal is under maintenance, please try again later.",
+}
+
+
+@pytest.mark.parametrize("status", [200, 400])
+async def test_api_login_maintenance(
+    session: ClientSession,
+    aioclient_mock: AiohttpClientMocker,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+) -> None:
+    """Test a login during portal maintenance is a temporary error, not an auth error."""
+    aioclient_mock.post(API_LOGIN_URL, status=status, json=MAINTENANCE_RESPONSE)
+    api = WemPortalApi("test", "test", session)
+
+    with pytest.raises(MaintenanceError, match="under maintenance") as exc_info:
+        await api.api_login()
+
+    assert not isinstance(exc_info.value, AuthError)
+    assert api.valid_login is False
+    # The coordinator reports the failed update, so don't warn (with the username) every poll
+    assert "API login failed" not in caplog.text
+
+
+@pytest.mark.parametrize("status", [200, 400])
+async def test_api_login_rejected(
+    session: ClientSession, aioclient_mock: AiohttpClientMocker, status: int
+) -> None:
+    """Test a login the portal rejects for another reason is still an auth error."""
+    aioclient_mock.post(API_LOGIN_URL, status=status, json={"Status": 1, "Message": "Login failed"})
+    api = WemPortalApi("test", "test", session)
+
+    with pytest.raises(AuthError):
         await api.api_login()
 
     assert api.valid_login is False

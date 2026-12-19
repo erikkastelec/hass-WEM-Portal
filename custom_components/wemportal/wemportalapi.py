@@ -37,6 +37,7 @@ from .exceptions import (
     AuthError,
     ExpiredSessionError,
     ForbiddenError,
+    MaintenanceError,
     ParameterChangeError,
     ServerError,
     UnknownAuthError,
@@ -52,6 +53,8 @@ REQUEST_TIMEOUT = aiohttp.ClientTimeout(sock_connect=10, sock_read=10)
 RELOGIN_DELAY = 5
 
 LOGIN_ERRORS = {400: AuthError, 403: ForbiddenError, 500: ServerError}
+# Internal statuses of the portal that mean a temporary outage, not a rejected login
+MAINTENANCE_STATUSES = {8000}
 
 CONNECTION_STATUSES = {0: "online", 7: "wrong_secret", 8: "busy", 50: "offline"}
 
@@ -102,6 +105,12 @@ def _response_details(body):
         return response_data["Status"], response_data["Message"]
     except (KeyError, TypeError, ValueError):
         return "", ""
+
+
+def _raise_for_maintenance(response_status, response_message):
+    """Raise MaintenanceError if the internal status says the portal is down for maintenance."""
+    if response_status in MAINTENANCE_STATUSES:
+        raise MaintenanceError(f"WEM Portal is under maintenance: {response_message}")
 
 
 def _module_signature(device_modules):
@@ -232,8 +241,9 @@ class WemPortalApi:
             raise WemPortalError(f"API login failed: {exc}") from exc
 
         if status >= 400:
-            _LOGGER.warning("API login failed for %s with HTTP status %s.", self.username, status)
             response_status, response_message = _response_details(body)
+            _raise_for_maintenance(response_status, response_message)
+            _LOGGER.warning("API login failed for %s with HTTP status %s.", self.username, status)
             raise LOGIN_ERRORS.get(status, UnknownAuthError)(
                 f"API login failed with HTTP status {status}. Server returned internal status code: {response_status} and message: {response_message}"
             )
@@ -243,6 +253,7 @@ class WemPortalApi:
         except ValueError as exc:
             _LOGGER.warning("API login failed for %s. Received HTML instead of JSON.", self.username)
             raise WemPortalError("API login failed: received HTML instead of JSON (Possible rate limit or WAF block)") from exc
+        _raise_for_maintenance(response_data.get("Status"), response_data.get("Message"))
         if response_data.get("Status") != 0:
             raise AuthError(f"Login failed: Server returned {response_data}")
 

@@ -18,7 +18,11 @@ from custom_components.wemportal.const import (
     DEFAULT_CONF_SCAN_INTERVAL_API_VALUE,
     DOMAIN,
 )
-from custom_components.wemportal.exceptions import AuthError, WemPortalError
+from custom_components.wemportal.exceptions import (
+    AuthError,
+    MaintenanceError,
+    WemPortalError,
+)
 
 DEVICE_ID = "1234"
 SENSOR_KEY = "Wärmeerzeuger-Temperatur"
@@ -119,6 +123,28 @@ async def test_auth_failed(
 
     await _tick(hass, freezer, UPDATE_INTERVAL)
     assert mock_wemportal_api.fetch_data.call_count == 2
+
+
+async def test_maintenance_keeps_polling(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test portal maintenance doesn't start a reauth and polling recovers after it."""
+    entity_id = await _setup(hass, mock_config_entry)
+    data = mock_wemportal_api.fetch_data.return_value
+
+    mock_wemportal_api.fetch_data.side_effect = MaintenanceError("Under maintenance")
+    await _tick(hass, freezer, timedelta(seconds=1))
+    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+    mock_wemportal_api.fetch_data.side_effect = None
+    mock_wemportal_api.fetch_data.return_value = data
+    await _tick(hass, freezer, UPDATE_INTERVAL)
+    assert mock_wemportal_api.fetch_data.call_count == 3
+    assert hass.states.get(entity_id).state == "21.5"
 
 
 async def test_disabled_devices_not_fetched(

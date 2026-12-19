@@ -14,7 +14,7 @@ from custom_components.wemportal.const import (
     DEFAULT_CONF_LANGUAGE_VALUE,
     DOMAIN,
 )
-from custom_components.wemportal.exceptions import AuthError
+from custom_components.wemportal.exceptions import AuthError, MaintenanceError
 
 
 @pytest.fixture(autouse=True)
@@ -102,6 +102,32 @@ async def test_form_cannot_connect(hass):
             },
         )
 
+    assert result2["type"] == "form"
+    assert result2["errors"] == {"base": "cannot_connect"}
+
+
+async def test_form_maintenance(hass: HomeAssistant) -> None:
+    """Test portal maintenance can't connect and doesn't fall back to the web login."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    with patch(
+        "custom_components.wemportal.wemportalapi.WemPortalApi.api_login",
+        side_effect=MaintenanceError,
+    ), patch(
+        "custom_components.wemportal.config_flow.WemPortalScraper.login"
+    ) as mock_web_login:
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "test-username",
+                CONF_PASSWORD: "test-password",
+                CONF_MODE: "api",
+            },
+        )
+
+    mock_web_login.assert_not_called()
     assert result2["type"] == "form"
     assert result2["errors"] == {"base": "cannot_connect"}
 
