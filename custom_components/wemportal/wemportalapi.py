@@ -26,11 +26,16 @@ from .const import (
     API_STATISTICS_REFRESH_URL,
     CONF_LANGUAGE,
     CONF_MODE,
+    CONF_SCAN_INTERVAL_API,
     DATA_GATHERING_ERROR,
     DEFAULT_CONF_LANGUAGE_VALUE,
     DEFAULT_CONF_MODE_VALUE,
+    DEFAULT_CONF_SCAN_INTERVAL_API_VALUE,
     DEFAULT_CONF_SCAN_INTERVAL_VALUE,
+    MIN_STALE_AFTER,
+    SLOW_STALE_AFTER,
     SLOW_UPDATE_INTERVAL,
+    STALE_AFTER_INTERVALS,
     STATISTICS_MODULE_TYPE,
 )
 from .exceptions import (
@@ -45,6 +50,7 @@ from .exceptions import (
 from .mapper import WemPortalDataMapper
 from .scraper import WemPortalScraper
 from .translations import friendly_name_mapper, translate
+from .utils import UPDATED_AT, freshness
 
 # Like requests' timeout of 10 s to connect and 10 s between bytes read
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(sock_connect=10, sock_read=10)
@@ -104,6 +110,11 @@ def _response_details(body):
         return "", ""
 
 
+def _stale_after(update_interval):
+    """Return after how many seconds without a refresh a value is too old to show."""
+    return max(STALE_AFTER_INTERVALS * update_interval, MIN_STALE_AFTER)
+
+
 def _module_signature(device_modules):
     """Return what identifies the modules of a device, including their firmware."""
     return sorted(
@@ -130,6 +141,10 @@ class WemPortalApi:
         self.password = password
         self.mode = config.get(CONF_MODE, DEFAULT_CONF_MODE_VALUE)
         self.scan_interval = config.get(CONF_SCAN_INTERVAL, DEFAULT_CONF_SCAN_INTERVAL_VALUE)
+        self.api_stale_after = _stale_after(
+            config.get(CONF_SCAN_INTERVAL_API, DEFAULT_CONF_SCAN_INTERVAL_API_VALUE)
+        )
+        self.web_stale_after = _stale_after(self.scan_interval)
         self.valid_login = False
         self.language = config.get(CONF_LANGUAGE, DEFAULT_CONF_LANGUAGE_VALUE)
         self.session = session
@@ -204,12 +219,25 @@ class WemPortalApi:
     async def _scrape(self):
         """Scrape the expert page into the first device."""
         scraped = await WemPortalScraper(self.username, self.password).scrape()
-        device_data = self.data.setdefault(next(iter(self.data), "0000"), {})
+        device_id = next(iter(self.data), "0000")
+        device_data = self.data.setdefault(device_id, {})
+        # The expert page keeps showing the last values while the device is offline or busy,
+        # so they only count as refreshed while the API says it's online (unknown in web mode)
+        status = device_data.get(f"{device_id}-ConnectionStatus", {}).get("value")
+        refreshed = status in (None, "online")
         for key, values in scraped.items():
             values["friendlyName"] = translate(self.language, values["friendlyName"])
+            old_values = device_data.get(key, {})
             # Keep the unit while the value is missing ("--"), as HA warns when units change
-            if values["unit"] is None and (old_values := device_data.get(key)):
+            if values["unit"] is None and old_values:
                 values["unit"] = old_values.get("unit")
+            values.update(
+                freshness(
+                    self.web_stale_after,
+                    # A value never refreshed while online has never been fresh
+                    None if refreshed else old_values.get(UPDATED_AT, float("-inf")),
+                )
+            )
             device_data[key] = values
 
     async def api_login(self):
@@ -487,21 +515,26 @@ class WemPortalApi:
                 errors = status_response.get("Errors", [])
                 error_msg = ", ".join(str(e) for e in errors) if errors else "None"
 
+                status_freshness = freshness(self.api_stale_after)
                 self.data[device_id][f"{device_id}-ConnectionStatus"] = _virtual_sensor(
-                    "Connection Status", "ConnectionStatus", conn_status, "mdi:network"
+                    "Connection Status", "ConnectionStatus", conn_status, "mdi:network",
+                    **status_freshness,
                 )
                 self.data[device_id][f"{device_id}-HasErrors"] = _virtual_sensor(
-                    "Has Errors", "HasErrors", "Yes" if errors else "No", "mdi:alert"
+                    "Has Errors", "HasErrors", "Yes" if errors else "No", "mdi:alert",
+                    **status_freshness,
                 )
                 self.data[device_id][f"{device_id}-ErrorMessages"] = _virtual_sensor(
-                    "Error Messages", "ErrorMessages", error_msg[:255], "mdi:message-alert"
+                    "Error Messages", "ErrorMessages", error_msg[:255], "mdi:message-alert",
+                    **status_freshness,
                 )
 
                 self._log_request_success(f"device status (device {device_id})")
 
                 if conn_status != "online":
-                    _LOGGER.warning("Device %s is %s. Skipping data polling.", device_id, conn_status)
+                    self._log_device_not_online(device_id, conn_status)
                     continue
+                self._log_device_online(device_id)
 
             except Exception as exc:
                 self._log_request_failure(f"device status (device {device_id})", exc)
@@ -537,6 +570,7 @@ class WemPortalApi:
                     scraping_mapper=self.scraping_mapper,
                     mode=self.mode,
                     api_data=self.data,
+                    freshness=freshness(self.api_stale_after),
                 )
                 self._log_request_success(f"parameter data (device {device_id})")
             except Exception as exc:
@@ -601,6 +635,7 @@ class WemPortalApi:
             sensor["CircuitTimesDay"] = schedule_resp.get("CircuitTimesDay", [])
             sensor["PossibleValues"] = schedule_resp.get("PossibleValues", [])
             sensor["value"] = "Active"
+            sensor.update(freshness(SLOW_STALE_AFTER))
 
     async def get_statistics(self, enabled_devices=None):
         """Fetch historical statistics from the API, rate limited to once per hour."""
@@ -653,6 +688,7 @@ class WemPortalApi:
                             unit=stats_resp.get("Unit", "kWh"),
                             device_class="energy",
                             state_class="total_increasing",
+                            **freshness(SLOW_STALE_AFTER),
                         )
 
                     except Exception as exc:
@@ -693,6 +729,26 @@ class WemPortalApi:
                 self.statistics_modules[device_id] = module_index
                 break
         return self.statistics_modules.get(device_id)
+
+    def _log_device_not_online(self, device_id, conn_status) -> None:
+        """Log a device that isn't online as a warning once, then as debug while it stays so."""
+        problem = f"device {device_id} not online"
+        if problem in self.failing_requests:
+            _LOGGER.debug("Device %s is %s. Skipping data polling.", device_id, conn_status)
+            return
+        self.failing_requests.add(problem)
+        _LOGGER.warning(
+            "Device %s is %s. Skipping data polling until it is online again.",
+            device_id,
+            conn_status,
+        )
+
+    def _log_device_online(self, device_id) -> None:
+        """Log once that a device that wasn't online is online again."""
+        problem = f"device {device_id} not online"
+        if problem in self.failing_requests:
+            self.failing_requests.discard(problem)
+            _LOGGER.info("Device %s is online again", device_id)
 
     def _log_request_failure(self, request: str, exc: Exception) -> None:
         """Log a failed request as a warning once, then as debug while it keeps failing."""
