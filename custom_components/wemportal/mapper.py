@@ -48,8 +48,14 @@ class WemPortalDataMapper:
         scraping_mapper: dict,
         mode: str,
         api_data: dict,
+        freshness: dict | None = None,
     ):
-        """Processes the read values JSON and maps it to api_data."""
+        """Processes the read values JSON and maps it to api_data.
+
+        The keys in freshness are added to every value that is written.
+        """
+        if freshness is None:
+            freshness = {}
         icon_mapper = defaultdict(lambda: "mdi:flash")
         icon_mapper["°C"] = "mdi:thermometer"
 
@@ -119,6 +125,7 @@ class WemPortalDataMapper:
                         "DataType": data_type,
                         "ModuleIndex": module["ModuleIndex"],
                         "ModuleType": module["ModuleType"],
+                        **freshness,
                     }
 
                     min_val, max_val = get_min_max(
@@ -198,6 +205,7 @@ class WemPortalDataMapper:
                             "friendlyName": api_data[device_id].get(scraped_entity, {}).get("friendlyName", sensor.get("friendlyName")),
                             "ParameterID": scraped_entity,
                             "platform": "sensor",
+                            **freshness,
                         }
                         if scraped_entity in api_data[device_id]:
                             api_data[device_id][scraped_entity].update(sensor_dict)
@@ -215,4 +223,5 @@ class WemPortalDataMapper:
                         "icon": icon_mapper.get(final_unit, "mdi:flash"),
                         "friendlyName": sensor["friendlyName"],
                         "platform": "sensor",
+                        **freshness,
                     }

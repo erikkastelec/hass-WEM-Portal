@@ -1,5 +1,7 @@
 """Utility functions for WEM Portal."""
 
+import time
+
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import (
     UnitOfEnergy,
@@ -9,6 +11,30 @@ from homeassistant.const import (
     UnitOfTime,
     UnitOfFrequency,
 )
+
+UPDATED_AT = "updated_at"
+STALE_AFTER = "stale_after"
+
+
+def freshness(stale_after: float, updated_at: float | None = None) -> dict:
+    """Return the keys that stamp a value as refreshed now, or at the given time."""
+    return {
+        UPDATED_AT: time.monotonic() if updated_at is None else updated_at,
+        STALE_AFTER: stale_after,
+    }
+
+
+def is_fresh(entry: dict, now: float | None = None) -> bool:
+    """Return whether a value was refreshed recently enough to show it.
+
+    Values without a stamp are always fresh.
+    """
+    if UPDATED_AT not in entry or STALE_AFTER not in entry:
+        return True
+    if now is None:
+        now = time.monotonic()
+    return now - entry[UPDATED_AT] < entry[STALE_AFTER]
+
 
 def fix_value_and_uom(val, uom):
     """
