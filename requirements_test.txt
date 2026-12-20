@@ -1,5 +1,4 @@
 pytest-homeassistant-custom-component==0.13.375
-respx
 curl_cffi>=0.15.0
 lxml>=4.9.0
 rapidfuzz>=3.0.0
