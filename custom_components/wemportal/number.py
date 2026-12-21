@@ -22,19 +22,29 @@ async def async_setup_entry(
     """Number entry setup."""
 
     coordinator = config_entry.runtime_data.coordinator
-    entities: list[WemPortalNumber] = []
-    for device_id, entity_data in coordinator.data.items():
-        for unique_id, values in entity_data.items():
-            if isinstance(values, int):
-                continue
-            if values["platform"] == "number":
-                entities.append(
-                    WemPortalNumber(
-                        coordinator, config_entry, device_id, unique_id, values
-                    )
-                )
+    known_numbers: set[tuple[str, str]] = set()
 
-    async_add_entities(entities)
+    @callback
+    def _async_add_new_numbers() -> None:
+        entities: list[WemPortalNumber] = []
+        for device_id, entity_data in (coordinator.data or {}).items():
+            if not isinstance(entity_data, dict):
+                continue
+            for unique_id, values in entity_data.items():
+                if not isinstance(values, dict) or (device_id, unique_id) in known_numbers:
+                    continue
+                if values.get("platform") == "number":
+                    known_numbers.add((device_id, unique_id))
+                    entities.append(
+                        WemPortalNumber(
+                            coordinator, config_entry, device_id, unique_id, values
+                        )
+                    )
+        if entities:
+            async_add_entities(entities)
+
+    _async_add_new_numbers()
+    config_entry.async_on_unload(coordinator.async_add_listener(_async_add_new_numbers))
 
 
 class WemPortalNumber(WemPortalWritableEntity, NumberEntity):

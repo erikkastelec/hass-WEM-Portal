@@ -22,19 +22,29 @@ async def async_setup_entry(
     """Select entry setup."""
 
     coordinator = config_entry.runtime_data.coordinator
-    entities: list[WemPortalSelect] = []
-    for device_id, entity_data in coordinator.data.items():
-        for unique_id, values in entity_data.items():
-            if isinstance(values, int):
-                continue
-            if values["platform"] == "select":
-                entities.append(
-                    WemPortalSelect(
-                        coordinator, config_entry, device_id, unique_id, values
-                    )
-                )
+    known_selects: set[tuple[str, str]] = set()
 
-    async_add_entities(entities)
+    @callback
+    def _async_add_new_selects() -> None:
+        entities: list[WemPortalSelect] = []
+        for device_id, entity_data in (coordinator.data or {}).items():
+            if not isinstance(entity_data, dict):
+                continue
+            for unique_id, values in entity_data.items():
+                if not isinstance(values, dict) or (device_id, unique_id) in known_selects:
+                    continue
+                if values.get("platform") == "select":
+                    known_selects.add((device_id, unique_id))
+                    entities.append(
+                        WemPortalSelect(
+                            coordinator, config_entry, device_id, unique_id, values
+                        )
+                    )
+        if entities:
+            async_add_entities(entities)
+
+    _async_add_new_selects()
+    config_entry.async_on_unload(coordinator.async_add_listener(_async_add_new_selects))
 
 
 class WemPortalSelect(WemPortalWritableEntity, SelectEntity):
