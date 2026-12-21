@@ -987,6 +987,25 @@ async def test_get_devices_preserves_existing_data_and_drops_removed(
     assert api.data["1234"]["ConnectionStatus"] == 0
 
 
+async def test_get_devices_failure_preserves_state(api: WemPortalApi) -> None:
+    """Test failing get_devices leaves modules as None and data unchanged."""
+    old = _stamped(time.monotonic() - 60)
+    existing = {"1234": {VALUE_KEY: dict(old)}}
+    api.data = copy.deepcopy(existing)
+    assert api.modules is None
+
+    with (
+        patch.object(
+            api, "make_api_call", side_effect=MaintenanceError("WEM Portal is under maintenance")
+        ),
+        pytest.raises(MaintenanceError),
+    ):
+        await api.get_devices()
+
+    assert api.modules is None
+    assert api.data == existing
+
+
 def test_log_device_not_online_warns_on_transition(
     api: WemPortalApi, caplog: pytest.LogCaptureFixture
 ) -> None:

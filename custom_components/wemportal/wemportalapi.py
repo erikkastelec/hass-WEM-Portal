@@ -357,10 +357,10 @@ class WemPortalApi:
 
     async def get_devices(self):
         _LOGGER.debug("Fetching api device data")
+        data = await self.make_api_call(API_DEVICE_READ_URL)
         existing_data = self.data
         self.modules = {}
         self.data = {}
-        data = await self.make_api_call(API_DEVICE_READ_URL)
 
         for device in data["Devices"]:
             device_id_str = str(device["ID"])
