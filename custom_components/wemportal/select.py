@@ -34,12 +34,12 @@ async def async_setup_entry(
                 if not isinstance(values, dict) or (device_id, unique_id) in known_selects:
                     continue
                 if values.get("platform") == "select":
-                    known_selects.add((device_id, unique_id))
                     entities.append(
                         WemPortalSelect(
                             coordinator, config_entry, device_id, unique_id, values
                         )
                     )
+                    known_selects.add((device_id, unique_id))
         if entities:
             async_add_entities(entities)
 

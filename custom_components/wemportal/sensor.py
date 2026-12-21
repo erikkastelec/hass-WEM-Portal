@@ -29,17 +29,19 @@ async def async_setup_entry(
     @callback
     def _async_add_new_sensors() -> None:
         entities: list[WemPortalSensor] = []
-        for device_id, entity_data in coordinator.data.items():
+        for device_id, entity_data in (coordinator.data or {}).items():
+            if not isinstance(entity_data, dict):
+                continue
             for unique_id, values in entity_data.items():
-                if isinstance(values, int) or (device_id, unique_id) in known_sensors:
+                if not isinstance(values, dict) or (device_id, unique_id) in known_sensors:
                     continue
-                if values["platform"] == "sensor":
-                    known_sensors.add((device_id, unique_id))
+                if values.get("platform") == "sensor":
                     entities.append(
                         WemPortalSensor(
                             coordinator, config_entry, device_id, unique_id, values
                         )
                     )
+                    known_sensors.add((device_id, unique_id))
         if entities:
             async_add_entities(entities)
 

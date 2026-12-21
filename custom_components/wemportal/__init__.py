@@ -44,7 +44,7 @@ async def migrate_unique_ids(
 
     change = False
     for unique_id, values in data.items():
-        if isinstance(values, int):
+        if not isinstance(values, dict):
             continue
             
         new_id = get_wemportal_unique_id(config_entry.entry_id, device_id, unique_id)

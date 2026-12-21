@@ -279,6 +279,21 @@ async def test_get_parameters_maintenance_preserves_modules(
     assert api.modules == modules
 
 
+async def test_get_parameters_empty_body_skips_module(
+    api: WemPortalApi, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test a whitespace-only HTTP 200 body skips the module without raising TypeError."""
+    aioclient_mock.post(API_EVENT_TYPE_READ_URL, status=200, text="   ")
+    modules = {"1234": {(0, 9): {"Index": 0, "Type": 9, "Name": "Gerät 0"}}}
+    api.data = {"1234": {"ConnectionStatus": 0}}
+    api.modules = copy.deepcopy(modules)
+
+    await api.get_parameters()
+
+    assert api.modules == modules
+    assert "parameters" not in api.modules["1234"][(0, 9)]
+
+
 async def test_circuit_times_fetched_hourly(api: WemPortalApi) -> None:
     """Test schedules are only fetched once per slow update interval."""
     api.data = {"1234": {}}
@@ -1285,6 +1300,21 @@ async def test_get_devices_failure_preserves_state(api: WemPortalApi) -> None:
             "Malformed device data",
             id="second-device-not-dict",
         ),
+        pytest.param(
+            {"Devices": [{"ID": None, "ConnectionStatus": 0, "Modules": []}]},
+            "Malformed device data",
+            id="device-id-none",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": True, "ConnectionStatus": 0, "Modules": []}]},
+            "Malformed device data",
+            id="device-id-bool",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": 1234, "ConnectionStatus": 0, "Modules": None}]},
+            "Malformed device data",
+            id="device-modules-none",
+        ),
     ],
 )
 async def test_get_devices_malformed_payload_preserves_state(
@@ -1323,6 +1353,27 @@ async def test_get_devices_malformed_payload_preserves_state(
     assert api.modules == existing_modules
     assert api.device_modules == existing_device_modules
     assert api.statistics_module_candidates == existing_candidates
+
+
+async def test_get_devices_malformed_payload_keeps_modules_none(
+    api: WemPortalApi,
+) -> None:
+    """Test malformed get_devices payload keeps api.modules as None."""
+    api.data = {"1234": {"ConnectionStatus": 0}}
+    assert api.modules is None
+
+    with (
+        patch.object(
+            api,
+            "make_api_call",
+            return_value={"Devices": [{"ID": None, "ConnectionStatus": 0, "Modules": []}]},
+        ),
+        pytest.raises(WemPortalError, match="Malformed device data"),
+    ):
+        await api.get_devices()
+
+    assert api.modules is None
+    assert api.data == {"1234": {"ConnectionStatus": 0}}
 
 
 def test_log_device_not_online_warns_on_transition(

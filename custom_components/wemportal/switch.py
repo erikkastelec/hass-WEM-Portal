@@ -46,12 +46,12 @@ async def async_setup_entry(
                 if not isinstance(values, dict) or (device_id, unique_id) in known_switches:
                     continue
                 if values.get("platform") == "switch":
-                    known_switches.add((device_id, unique_id))
                     entities.append(
                         WemPortalSwitch(
                             coordinator, config_entry, device_id, unique_id, values
                         )
                     )
+                    known_switches.add((device_id, unique_id))
         if entities:
             async_add_entities(entities)
 

@@ -400,7 +400,12 @@ class WemPortalApi:
 
         try:
             for device in data["Devices"]:
-                device_id_str = str(device["ID"])
+                device_id = device["ID"]
+                if device_id is None or isinstance(device_id, bool):
+                    raise WemPortalError("Malformed device data: invalid device ID")
+                device_id_str = str(device_id)
+                if not isinstance(device["Modules"], list):
+                    raise TypeError("Modules must be a list")
                 new_data[device_id_str] = dict(self.data.get(device_id_str, {}))
                 new_modules[device_id_str] = {}
                 for module in device["Modules"]:
@@ -479,7 +484,7 @@ class WemPortalApi:
                     parameters = {
                         parameter["ParameterID"]: parameter for parameter in response["Parameters"]
                     }
-                except KeyError:
+                except (KeyError, TypeError):
                     _LOGGER.warning(
                         "An error occurred while gathering parameters data for module %s. Skipping this module. "
                         "If this problem persists, open an issue at "

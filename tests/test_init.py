@@ -1,7 +1,7 @@
 """Test the wemportal setup."""
 from datetime import timedelta
 from typing import Any
-from unittest.mock import MagicMock, call
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -178,5 +178,6 @@ async def test_migrate_unique_ids_empty_or_invalid_data(
 ) -> None:
     """Test migrate_unique_ids returns cleanly for empty or non-dict coordinator data."""
     mock_coordinator = MagicMock(data=data)
+    mock_coordinator.async_refresh = AsyncMock()
     await migrate_unique_ids(hass, mock_config_entry, mock_coordinator)
     mock_coordinator.async_refresh.assert_not_called()
