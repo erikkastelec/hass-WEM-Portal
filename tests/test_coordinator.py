@@ -1,6 +1,6 @@
 """Test the wemportal coordinator."""
 from datetime import timedelta
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
@@ -131,20 +131,33 @@ async def test_maintenance_keeps_polling(
     mock_config_entry: MockConfigEntry,
     mock_wemportal_api: MagicMock,
 ) -> None:
-    """Test portal maintenance doesn't start a reauth and polling recovers after it."""
+    """Test portal maintenance doesn't start a reauth or recreate the API and recovers."""
     entity_id = await _setup(hass, mock_config_entry)
     data = mock_wemportal_api.fetch_data.return_value
+    coordinator = mock_config_entry.runtime_data.coordinator
+    initial_api = coordinator.api
 
     mock_wemportal_api.fetch_data.side_effect = MaintenanceError("Under maintenance")
-    await _tick(hass, freezer, timedelta(seconds=1))
-    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
-    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    with patch.object(
+        coordinator, "_create_api", side_effect=lambda *args, **kwargs: MagicMock()
+    ) as mock_create_api:
+        await _tick(hass, freezer, timedelta(seconds=1))
+        assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+        assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        assert coordinator.api is initial_api
 
-    mock_wemportal_api.fetch_data.side_effect = None
-    mock_wemportal_api.fetch_data.return_value = data
-    await _tick(hass, freezer, UPDATE_INTERVAL)
-    assert mock_wemportal_api.fetch_data.call_count == 3
-    assert hass.states.get(entity_id).state == "21.5"
+        await _tick(hass, freezer, UPDATE_INTERVAL)
+        assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+        assert coordinator.api is initial_api
+        assert mock_wemportal_api.fetch_data.call_count == 3
+        mock_create_api.assert_not_called()
+
+        mock_wemportal_api.fetch_data.side_effect = None
+        mock_wemportal_api.fetch_data.return_value = data
+        await _tick(hass, freezer, UPDATE_INTERVAL)
+        assert mock_wemportal_api.fetch_data.call_count == 4
+        assert coordinator.api is initial_api
+        assert hass.states.get(entity_id).state == "21.5"
 
 
 async def test_disabled_devices_not_fetched(

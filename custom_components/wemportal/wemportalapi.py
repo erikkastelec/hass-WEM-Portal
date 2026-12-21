@@ -102,15 +102,19 @@ def _response_details(body):
     """Return the internal status and message of a mobile API response body."""
     try:
         response_data = json.loads(body)
-        return response_data["Status"], response_data["Message"]
-    except (KeyError, TypeError, ValueError):
+    except (TypeError, ValueError):
         return "", ""
+    if not isinstance(response_data, dict):
+        return "", ""
+    return response_data.get("Status", ""), response_data.get("Message", "")
 
 
 def _raise_for_maintenance(response_status, response_message):
     """Raise MaintenanceError if the internal status says the portal is down for maintenance."""
     if response_status in MAINTENANCE_STATUSES:
-        raise MaintenanceError(f"WEM Portal is under maintenance: {response_message}")
+        detail = str(response_message).strip() if response_message is not None else ""
+        suffix = f": {detail}" if detail else ""
+        raise MaintenanceError(f"WEM Portal is under maintenance{suffix}")
 
 
 def _module_signature(device_modules):
@@ -253,6 +257,8 @@ class WemPortalApi:
         except ValueError as exc:
             _LOGGER.warning("API login failed for %s. Received HTML instead of JSON.", self.username)
             raise WemPortalError("API login failed: received HTML instead of JSON (Possible rate limit or WAF block)") from exc
+        if not isinstance(response_data, dict):
+            raise WemPortalError("API login failed: unexpected JSON response")
         _raise_for_maintenance(response_data.get("Status"), response_data.get("Message"))
         if response_data.get("Status") != 0:
             raise AuthError(f"Login failed: Server returned {response_data}")
@@ -289,6 +295,9 @@ class WemPortalApi:
                         raise ExpiredSessionError("Redirected to Account/Login")
 
             except (aiohttp.ClientError, TimeoutError, ExpiredSessionError) as exc:
+                server_status, server_message = _response_details(body)
+                _raise_for_maintenance(server_status, server_message)
+
                 is_auth_error = isinstance(exc, ExpiredSessionError) or status in (401, 403)
 
                 if is_auth_error and attempt < attempts - 1:
@@ -296,9 +305,6 @@ class WemPortalApi:
                     await self.api_login()
                     await asyncio.sleep(RELOGIN_DELAY)
                     continue  # Loop back around and retry
-
-                # If we're out of retries or it's a completely different error:
-                server_status, server_message = _response_details(body)
 
                 # Log in with a fresh session next cycle. A failing optional endpoint
                 # (schedules, statistics) doesn't mean the session is broken.
@@ -310,7 +316,10 @@ class WemPortalApi:
                 ) from exc
 
             _LOGGER.debug("Response %s from %s", status, url)
-            return json.loads(body) if body else None
+            parsed = json.loads(body) if body else None
+            if isinstance(parsed, dict):
+                _raise_for_maintenance(parsed.get("Status"), parsed.get("Message"))
+            return parsed
 
     async def get_devices(self):
         _LOGGER.debug("Fetching api device data")
@@ -358,6 +367,8 @@ class WemPortalApi:
                         },
                         do_retry=False,
                     )
+                except MaintenanceError:
+                    raise
                 except WemPortalError as exc:
                     status = getattr(exc.__cause__, "status", None)
                     if status == 400:
@@ -469,6 +480,8 @@ class WemPortalApi:
 
         try:
             await self.make_api_call(API_DATA_ACCESS_WRITE_URL, data=data)
+        except MaintenanceError:
+            raise
         except Exception as exc:
             raise ParameterChangeError(
                 f"Error changing parameter {parameter_id} value"
@@ -486,6 +499,7 @@ class WemPortalApi:
         fetch_circuit_times = (
             include_slow and now - self.last_circuit_times_fetch >= SLOW_UPDATE_INTERVAL
         )
+        prev_circuit_times_fetch = self.last_circuit_times_fetch
         if fetch_circuit_times:
             self.last_circuit_times_fetch = now
         for device_id in target_devices:
@@ -514,6 +528,9 @@ class WemPortalApi:
                     _LOGGER.warning("Device %s is %s. Skipping data polling.", device_id, conn_status)
                     continue
 
+            except MaintenanceError:
+                self.last_circuit_times_fetch = prev_circuit_times_fetch
+                raise
             except Exception as exc:
                 self._log_request_failure(f"device status (device {device_id})", exc)
 
@@ -550,6 +567,9 @@ class WemPortalApi:
                     api_data=self.data,
                 )
                 self._log_request_success(f"parameter data (device {device_id})")
+            except MaintenanceError:
+                self.last_circuit_times_fetch = prev_circuit_times_fetch
+                raise
             except Exception as exc:
                 self._log_request_failure(f"parameter data (device {device_id})", exc)
                 # Errors are swallowed here, so recover a possibly broken session by
@@ -590,6 +610,8 @@ class WemPortalApi:
                     API_CIRCUIT_TIMES_READ_URL,
                     data={**payload, "JobID": job_id},
                 )
+            except MaintenanceError:
+                raise
             except Exception as exc:
                 self._log_request_failure(request, exc)
                 continue
@@ -619,6 +641,7 @@ class WemPortalApi:
         if now - self.last_statistics_fetch < SLOW_UPDATE_INTERVAL:
             return
             
+        prev_statistics_fetch = self.last_statistics_fetch
         self.last_statistics_fetch = now
         _LOGGER.debug("Fetching statistics data")
         
@@ -666,12 +689,18 @@ class WemPortalApi:
                             state_class="total_increasing",
                         )
 
+                    except MaintenanceError:
+                        self.last_statistics_fetch = prev_statistics_fetch
+                        raise
                     except Exception as exc:
                         if group_id in self.statistics_groups.get(device_id, set()):
                             self._log_request_failure(request, exc)
                         else:
                             _LOGGER.debug("Failed to fetch %s: %s", request, exc)
 
+            except MaintenanceError:
+                self.last_statistics_fetch = prev_statistics_fetch
+                raise
             except Exception as exc:
                 self._log_request_failure(f"Statistics (device {device_id})", exc)
 
@@ -698,6 +727,8 @@ class WemPortalApi:
             for module_index in self.statistics_module_candidates.get(device_id, []):
                 try:
                     await self._read_statistics(device_id, module_index, group_id)
+                except MaintenanceError:
+                    raise
                 except WemPortalError as exc:
                     _LOGGER.debug("Device module %s has no statistics: %s", module_index, exc)
                     continue

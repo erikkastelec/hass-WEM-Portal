@@ -19,6 +19,7 @@ from custom_components.wemportal.exceptions import (
     AuthError,
     ForbiddenError,
     MaintenanceError,
+    ParameterChangeError,
     WemPortalError,
 )
 from custom_components.wemportal.scraper import WemPortalScraper
@@ -94,13 +95,48 @@ async def test_api_login_maintenance(
     aioclient_mock.post(API_LOGIN_URL, status=status, json=MAINTENANCE_RESPONSE)
     api = WemPortalApi("test", "test", session)
 
-    with pytest.raises(MaintenanceError, match="under maintenance") as exc_info:
-        await api.api_login()
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(MaintenanceError, match="under maintenance") as exc_info:
+            await api.api_login()
 
     assert not isinstance(exc_info.value, AuthError)
     assert api.valid_login is False
     # The coordinator reports the failed update, so don't warn (with the username) every poll
     assert "API login failed" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"Status": 8000},
+        {"Status": 8000, "Message": ""},
+        {"Status": 8000, "Message": None},
+    ],
+)
+async def test_api_login_maintenance_empty_message(
+    session: ClientSession, aioclient_mock: AiohttpClientMocker, payload: dict
+) -> None:
+    """Test maintenance message omits trailing separator when detail is empty."""
+    aioclient_mock.post(API_LOGIN_URL, status=400, json=payload)
+    api = WemPortalApi("test", "test", session)
+
+    with pytest.raises(MaintenanceError) as exc_info:
+        await api.api_login()
+
+    assert str(exc_info.value) == "WEM Portal is under maintenance"
+
+
+async def test_api_login_non_dict_json(
+    session: ClientSession, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test HTTP 200 returning non-object JSON raises WemPortalError."""
+    aioclient_mock.post(API_LOGIN_URL, status=200, json=[])
+    api = WemPortalApi("test", "test", session)
+
+    with pytest.raises(WemPortalError, match="unexpected JSON response"):
+        await api.api_login()
+
+    assert api.valid_login is False
 
 
 @pytest.mark.parametrize("status", [200, 400])
@@ -162,6 +198,23 @@ async def test_make_api_call_reauth_on_expired_session(
     mock_login.assert_called_once()
 
 
+@pytest.mark.parametrize("status_code", [200, 400, 403, 500])
+async def test_make_api_call_maintenance(
+    api: WemPortalApi, aioclient_mock: AiohttpClientMocker, status_code: int
+) -> None:
+    """Test maintenance status raises MaintenanceError without re-login or invalidation."""
+    aioclient_mock.post(URL, status=status_code, json=MAINTENANCE_RESPONSE)
+
+    with (
+        patch.object(api, "api_login") as mock_login,
+        pytest.raises(MaintenanceError, match="under maintenance"),
+    ):
+        await api.make_api_call(URL, data={"DeviceID": 1})
+
+    assert api.valid_login is True
+    mock_login.assert_not_called()
+
+
 async def test_get_parameters_unsupported_module(
     api: WemPortalApi, aioclient_mock: AiohttpClientMocker
 ) -> None:
@@ -173,6 +226,21 @@ async def test_get_parameters_unsupported_module(
     await api.get_parameters()
 
     assert api.modules == {"1234": {}}
+
+
+async def test_get_parameters_maintenance_preserves_modules(
+    api: WemPortalApi, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test HTTP 400 with maintenance status does not delete modules from cache."""
+    aioclient_mock.post(API_EVENT_TYPE_READ_URL, status=400, json=MAINTENANCE_RESPONSE)
+    modules = {"1234": {(0, 9): {"Index": 0, "Type": 9, "Name": "Gerät 0"}}}
+    api.data = {"1234": {"ConnectionStatus": 0}}
+    api.modules = {"1234": dict(modules["1234"])}
+
+    with pytest.raises(MaintenanceError):
+        await api.get_parameters()
+
+    assert api.modules == modules
 
 
 async def test_circuit_times_fetched_hourly(api: WemPortalApi) -> None:
@@ -214,6 +282,112 @@ async def test_parameter_data_failure_invalidates_login(api: WemPortalApi) -> No
         await api.get_data()
 
     assert api.valid_login is False
+
+
+async def test_get_data_device_status_maintenance(api: WemPortalApi) -> None:
+    """Test maintenance on device status aborts immediately and restores timestamp."""
+    api.data = {"1234": {}}
+    api.modules = {"1234": {}}
+    api.last_circuit_times_fetch = 0.0
+
+    with (
+        patch.object(
+            api, "make_api_call", side_effect=MaintenanceError("WEM Portal is under maintenance")
+        ) as mock_call,
+        patch.object(api, "get_circuit_times") as mock_circuit_times,
+        patch.object(api, "get_statistics") as mock_statistics,
+        pytest.raises(MaintenanceError),
+    ):
+        await api.get_data()
+
+    assert mock_call.call_count == 1
+    mock_circuit_times.assert_not_called()
+    mock_statistics.assert_not_called()
+    assert api.valid_login is True
+    assert api.last_circuit_times_fetch == 0.0
+
+
+async def test_get_data_refresh_maintenance(api: WemPortalApi) -> None:
+    """Test maintenance on refresh propagates immediately and keeps valid_login."""
+    api.data = {"1234": {}}
+    api.modules = {"1234": {}}
+    api.last_circuit_times_fetch = 0.0
+
+    with (
+        patch.object(
+            api,
+            "make_api_call",
+            side_effect=[
+                {"ConnectionStatus": 0},
+                MaintenanceError("WEM Portal is under maintenance"),
+            ],
+        ) as mock_call,
+        patch.object(api, "get_circuit_times") as mock_circuit_times,
+        patch.object(api, "get_statistics") as mock_statistics,
+        pytest.raises(MaintenanceError),
+    ):
+        await api.get_data()
+
+    assert mock_call.call_count == 2
+    mock_circuit_times.assert_not_called()
+    mock_statistics.assert_not_called()
+    assert api.valid_login is True
+    assert api.last_circuit_times_fetch == 0.0
+
+
+async def test_maintenance_propagates_from_helpers(api: WemPortalApi) -> None:
+    """Test maintenance propagates directly from schedules, statistics, and write helpers."""
+    maintenance = MaintenanceError("WEM Portal is under maintenance")
+    api.data = {"1234": {}}
+    api.modules = {
+        "1234": {
+            (1, 2): {
+                "Index": 1,
+                "Type": 2,
+                "Name": "HK1",
+                "parameters": {"Heizprogramm1": {"DataType": 6}},
+            }
+        }
+    }
+    api.statistics_module_candidates = {"1234": [0]}
+
+    with (
+        patch.object(api, "make_api_call", side_effect=maintenance),
+        pytest.raises(MaintenanceError),
+    ):
+        await api.get_circuit_times("1234")
+
+    api.last_statistics_fetch = 0.0
+    with (
+        patch.object(api, "make_api_call", side_effect=maintenance),
+        pytest.raises(MaintenanceError),
+    ):
+        await api.get_statistics()
+    assert api.last_statistics_fetch == 0.0
+
+    # Inner group loop in get_statistics also restores last_statistics_fetch
+    api.statistics_modules = {"1234": 0}
+    refresh = {"GroupTypeDescriptions": [{"GroupType": 1, "Description": ""}]}
+    with (
+        patch.object(api, "make_api_call", side_effect=[refresh, maintenance]),
+        pytest.raises(MaintenanceError),
+    ):
+        await api.get_statistics()
+    assert api.last_statistics_fetch == 0.0
+
+    api.statistics_modules = {}
+    with (
+        patch.object(api, "_read_statistics", side_effect=maintenance),
+        pytest.raises(MaintenanceError),
+    ):
+        await api._find_statistics_module("1234", 1)
+
+    with (
+        patch.object(api, "make_api_call", side_effect=maintenance),
+        pytest.raises(MaintenanceError) as exc_info,
+    ):
+        await api.change_value("1234", "Komfort", 1, 2, 21.0)
+    assert not isinstance(exc_info.value, ParameterChangeError)
 
 
 def test_failing_request_logged_once(

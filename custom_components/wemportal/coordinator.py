@@ -29,7 +29,7 @@ from .const import (
     DOMAIN,
     STORAGE_VERSION,
 )
-from .exceptions import AuthError, ForbiddenError, WemPortalError
+from .exceptions import AuthError, ForbiddenError, MaintenanceError, WemPortalError
 from .wemportalapi import WemPortalApi
 
 type WemPortalConfigEntry = ConfigEntry[WemPortalData]
@@ -131,6 +131,9 @@ class WemPortalDataUpdateCoordinator(DataUpdateCoordinator):
                 self.num_failed += 1
                 _LOGGER.error("Authentication error, raising ConfigEntryAuthFailed: %s", exc)
                 raise ConfigEntryAuthFailed("WEM Portal authentication failed. Check your credentials.") from exc
+            except MaintenanceError as exc:
+                self.num_failed += 1
+                raise UpdateFailed(f"Error fetching data from wemportal: {exc}") from exc
             except (WemPortalError, ForbiddenError) as exc:
                 self.num_failed += 1
                 if self.num_failed >= 2:
