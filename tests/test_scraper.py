@@ -166,12 +166,14 @@ def test_parse_expert_page(
         pytest.param("11%", (11.0, "%"), id="compact_int"),
         pytest.param("12,5%", (12.5, "%"), id="compact_decimal"),
         pytest.param("0", (0.0, "%"), id="zero_no_unit"),
+        pytest.param("-", (None, "%"), id="single_dash"),
         pytest.param("--", (None, "%"), id="double_dash"),
         pytest.param("---", (None, "%"), id="triple_dash"),
         pytest.param("---%", (None, "%"), id="compact_dash_percent"),
         pytest.param("", (None, "%"), id="empty"),
         pytest.param("STOP", ("STOP", None), id="stop"),
         pytest.param("OFFEN", ("OFFEN", None), id="offen"),
+        pytest.param("ZU", ("ZU", None), id="zu"),
         pytest.param("foo%", ("foo%", None), id="text_with_percent"),
     ],
 )
@@ -186,7 +188,7 @@ def test_parse_value_mixing_valve(
     ("raw_value", "expected"),
     [
         pytest.param("100%", (100.0, "%"), id="compact_percent"),
-        pytest.param("%", (None, "%"), id="percent_only"),
+        pytest.param("%", ("%", None), id="percent_only"),
     ],
 )
 def test_parse_value_compact_percentage(
@@ -194,3 +196,8 @@ def test_parse_value_compact_percentage(
 ) -> None:
     """Test compact percentage parsing on non-mixing-valve names."""
     assert _parse_value(raw_value, "system-leistung") == expected
+
+
+def test_parse_value_temperature_precedence() -> None:
+    """Test temperature keyword takes precedence over percentage keyword."""
+    assert _parse_value("--", "heizkreis-mischventil_temperatur") == (None, "°C")
