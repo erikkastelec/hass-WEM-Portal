@@ -32,10 +32,15 @@ def get_wemportal_unique_id(config_entry_id: str, device_id: str, name: str):
 async def migrate_unique_ids(
     hass: HomeAssistant, config_entry: ConfigEntry, coordinator
 ):
+    if not coordinator.data:
+        return
+
     er = entity_registry.async_get(hass)
     # Do migration for first device if we have multiple
-    device_id = list(coordinator.data.keys())[0]
+    device_id = next(iter(coordinator.data))
     data = coordinator.data[device_id]
+    if not isinstance(data, dict):
+        return
 
     change = False
     for unique_id, values in data.items():

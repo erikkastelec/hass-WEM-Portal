@@ -15,7 +15,7 @@ from pytest_homeassistant.common import (
     load_json_object_fixture,
 )
 
-from custom_components.wemportal import coordinator
+from custom_components.wemportal import coordinator, migrate_unique_ids
 from custom_components.wemportal.const import DOMAIN
 from custom_components.wemportal.exceptions import AuthError, MaintenanceError
 
@@ -144,3 +144,39 @@ async def test_sensors_added_after_setup(
     )
     assert entity_id is not None
     assert hass.states.get(entity_id).state == "Active"
+
+
+async def test_setup_zero_devices(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test setup succeeds cleanly when the account has no devices."""
+    mock_wemportal_api.fetch_data.return_value = {}
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert er.async_entries_for_config_entry(er.async_get(hass), mock_config_entry.entry_id) == []
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(None, id="none"),
+        pytest.param({}, id="empty"),
+        pytest.param({DEVICE_ID: None}, id="device_none"),
+        pytest.param({DEVICE_ID: "invalid"}, id="device_non_dict"),
+    ],
+)
+async def test_migrate_unique_ids_empty_or_invalid_data(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    data: Any,
+) -> None:
+    """Test migrate_unique_ids returns cleanly for empty or non-dict coordinator data."""
+    mock_coordinator = MagicMock(data=data)
+    await migrate_unique_ids(hass, mock_config_entry, mock_coordinator)
+    mock_coordinator.async_refresh.assert_not_called()
