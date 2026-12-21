@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from curl_cffi.requests import RequestsError
-from pytest_homeassistant_custom_component.common import load_fixture
+from pytest_homeassistant.common import load_fixture
 
 from custom_components.wemportal.const import WEB_LOGIN_URL, WEB_MAIN_URL
 from custom_components.wemportal.exceptions import AuthError, WemPortalError
