@@ -390,27 +390,39 @@ class WemPortalApi:
     async def get_devices(self):
         _LOGGER.debug("Fetching api device data")
         data = await self.make_api_call(API_DEVICE_READ_URL)
-        existing_data = self.data
-        self.modules = {}
-        self.data = {}
+        if not isinstance(data, dict) or not isinstance(data.get("Devices"), list):
+            raise WemPortalError("Unexpected device list response")
 
-        for device in data["Devices"]:
-            device_id_str = str(device["ID"])
-            self.data[device_id_str] = existing_data.get(device_id_str, {})
-            self.modules[device_id_str] = {}
-            for module in device["Modules"]:
-                self.modules[device_id_str][(module["Index"], module["Type"])] = {
-                    "Index": module["Index"],
-                    "Type": module["Type"],
-                    "Name": module["Name"],
-                }
-            self.data[device_id_str]["ConnectionStatus"] = device["ConnectionStatus"]
-            self.device_modules[device_id_str] = device["Modules"]
-            self.statistics_module_candidates[device_id_str] = [
-                module["Index"]
-                for module in device["Modules"]
-                if module["Type"] == STATISTICS_MODULE_TYPE
-            ]
+        new_data = {}
+        new_modules = {}
+        new_device_modules = {}
+        new_statistics_candidates = {}
+
+        try:
+            for device in data["Devices"]:
+                device_id_str = str(device["ID"])
+                new_data[device_id_str] = dict(self.data.get(device_id_str, {}))
+                new_modules[device_id_str] = {}
+                for module in device["Modules"]:
+                    new_modules[device_id_str][(module["Index"], module["Type"])] = {
+                        "Index": module["Index"],
+                        "Type": module["Type"],
+                        "Name": module["Name"],
+                    }
+                new_data[device_id_str]["ConnectionStatus"] = device["ConnectionStatus"]
+                new_device_modules[device_id_str] = device["Modules"]
+                new_statistics_candidates[device_id_str] = [
+                    module["Index"]
+                    for module in device["Modules"]
+                    if module["Type"] == STATISTICS_MODULE_TYPE
+                ]
+        except (KeyError, TypeError) as exc:
+            raise WemPortalError(f"Malformed device data: {exc}") from exc
+
+        self.data = new_data
+        self.modules = new_modules
+        self.device_modules = new_device_modules
+        self.statistics_module_candidates = new_statistics_candidates
 
     async def get_parameters(self):
         """Fetch the parameter definitions of the modules that don't have them yet."""

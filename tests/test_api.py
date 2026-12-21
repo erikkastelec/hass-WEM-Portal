@@ -1237,6 +1237,94 @@ async def test_get_devices_failure_preserves_state(api: WemPortalApi) -> None:
     assert api.data == existing
 
 
+@pytest.mark.parametrize(
+    ("payload", "match"),
+    [
+        pytest.param(None, "Unexpected device list response", id="none"),
+        pytest.param({}, "Unexpected device list response", id="empty-dict"),
+        pytest.param({"Devices": "bad"}, "Unexpected device list response", id="non-list"),
+        pytest.param(
+            {
+                "Devices": [
+                    {
+                        "ID": 1234,
+                        "ConnectionStatus": 0,
+                        "Modules": [{"Index": 0, "Type": 9, "Name": "New"}],
+                    },
+                    {"ID": 5678, "ConnectionStatus": 0},
+                ]
+            },
+            "Malformed device data",
+            id="second-device-missing-modules",
+        ),
+        pytest.param(
+            {
+                "Devices": [
+                    {
+                        "ID": 1234,
+                        "ConnectionStatus": 0,
+                        "Modules": [{"Index": 0, "Type": 9, "Name": "New"}],
+                    },
+                    {"ID": 5678, "Modules": []},
+                ]
+            },
+            "Malformed device data",
+            id="second-device-missing-connection-status",
+        ),
+        pytest.param(
+            {
+                "Devices": [
+                    {
+                        "ID": 1234,
+                        "ConnectionStatus": 0,
+                        "Modules": [{"Index": 0, "Type": 9, "Name": "New"}],
+                    },
+                    "not-a-dict",
+                ]
+            },
+            "Malformed device data",
+            id="second-device-not-dict",
+        ),
+    ],
+)
+async def test_get_devices_malformed_payload_preserves_state(
+    api: WemPortalApi, payload: object, match: str
+) -> None:
+    """Test malformed get_devices payloads raise WemPortalError without mutating state."""
+    old = _stamped(time.monotonic() - 60)
+    existing_data = {
+        "1234": {
+            VALUE_KEY: dict(old),
+            "ConnectionStatus": 50,
+            "1234-ConnectionStatus": {"value": "offline"},
+        },
+        "9999": {VALUE_KEY: dict(old), "ConnectionStatus": 8},
+    }
+    existing_modules = {
+        "1234": {(1, 2): {"Index": 1, "Type": 2, "Name": "Old"}},
+    }
+    existing_device_modules = {
+        "1234": [{"Index": 1, "Type": 2, "Name": "Old"}],
+    }
+    existing_candidates = {"1234": [3]}
+
+    api.data = copy.deepcopy(existing_data)
+    api.modules = copy.deepcopy(existing_modules)
+    api.device_modules = copy.deepcopy(existing_device_modules)
+    api.statistics_module_candidates = copy.deepcopy(existing_candidates)
+
+    with (
+        patch.object(api, "make_api_call", return_value=payload),
+        pytest.raises(WemPortalError, match=match),
+    ):
+        await api.get_devices()
+
+    assert api.data == existing_data
+    assert api.modules == existing_modules
+    assert api.device_modules == existing_device_modules
+    assert api.statistics_module_candidates == existing_candidates
+
+
 def test_log_device_not_online_warns_on_transition(
     api: WemPortalApi, caplog: pytest.LogCaptureFixture
 ) -> None:
