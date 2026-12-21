@@ -25,6 +25,10 @@ class ForbiddenError(WemPortalError):
     """Exception to indicate a forbidden error (403)."""
 
 
+class MaintenanceError(WemPortalError):
+    """Exception to indicate the WEM Portal is temporarily down for maintenance."""
+
+
 class ExpiredSessionError(WemPortalError):
     """
     Custom exception for expired session errors

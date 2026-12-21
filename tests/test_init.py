@@ -4,6 +4,7 @@ from typing import Any
 from unittest.mock import MagicMock, call
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -16,6 +17,7 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.wemportal import coordinator
 from custom_components.wemportal.const import DOMAIN
+from custom_components.wemportal.exceptions import AuthError, MaintenanceError
 
 DEVICE_ID = "1234"
 
@@ -50,6 +52,32 @@ async def test_child_device_via_hub(
         "switch",
     }
     assert all(entity.device_id == device.id for entity in entities)
+
+
+@pytest.mark.parametrize(
+    ("side_effect", "state", "reauth"),
+    [
+        pytest.param(MaintenanceError("Under maintenance"), ConfigEntryState.SETUP_RETRY, False, id="maintenance"),
+        pytest.param(AuthError("Invalid credentials"), ConfigEntryState.SETUP_ERROR, True, id="auth_error"),
+    ],
+)
+async def test_setup_login_error(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+    side_effect: Exception,
+    state: ConfigEntryState,
+    reauth: bool,
+) -> None:
+    """Test the setup retries during portal maintenance, but asks for a new password when rejected."""
+    mock_wemportal_api.fetch_data.side_effect = side_effect
+    mock_config_entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is state
+    assert bool(hass.config_entries.flow.async_progress_by_handler(DOMAIN)) is reauth
 
 
 async def test_parameter_cache_stored(
