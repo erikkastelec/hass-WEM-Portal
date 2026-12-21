@@ -1,5 +1,7 @@
 """Test the wemportal utility functions."""
 
+from unittest.mock import patch
+
 import pytest
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import (
@@ -14,6 +16,7 @@ from homeassistant.const import (
 from custom_components.wemportal.utils import (
     STALE_AFTER,
     UPDATED_AT,
+    freshness,
     is_fresh,
     uom_to_device_class,
     uom_to_state_class,
@@ -65,6 +68,7 @@ def test_uom_to_state_class(
     [
         pytest.param({"value": 1}, True, id="no_stamp"),
         pytest.param({"value": 1, UPDATED_AT: 1000.0}, True, id="no_limit"),
+        pytest.param({"value": 1, STALE_AFTER: 900}, True, id="no_updated_at"),
         pytest.param({UPDATED_AT: 1000.0, STALE_AFTER: 900}, True, id="new"),
         pytest.param({UPDATED_AT: 101.0, STALE_AFTER: 900}, True, id="just_within"),
         pytest.param({UPDATED_AT: 100.0, STALE_AFTER: 900}, False, id="just_outside"),
@@ -74,3 +78,14 @@ def test_uom_to_state_class(
 def test_is_fresh(entry: dict, fresh: bool) -> None:
     """Test a value is fresh until it is older than its limit."""
     assert is_fresh(entry, now=1000.0) is fresh
+
+
+def test_freshness_and_is_fresh_default_now() -> None:
+    """Test freshness() stamps explicit or monotonic time and is_fresh uses monotonic default."""
+    assert freshness(900, updated_at=123.0) == {UPDATED_AT: 123.0, STALE_AFTER: 900}
+
+    with patch("custom_components.wemportal.utils.time.monotonic", return_value=1000.0):
+        stamped = freshness(900)
+        assert stamped == {UPDATED_AT: 1000.0, STALE_AFTER: 900}
+        assert is_fresh(stamped) is True
+        assert is_fresh({UPDATED_AT: 100.0, STALE_AFTER: 900}) is False

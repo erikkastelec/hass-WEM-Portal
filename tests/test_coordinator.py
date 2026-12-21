@@ -265,3 +265,26 @@ async def test_stale_values_unavailable(
     await _tick(hass, freezer, timedelta(seconds=1))
 
     assert hass.states.get(entity_id).state == "21.5"
+
+
+async def test_missing_entry_unavailable(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test an entity becomes unavailable when its entry is missing from coordinator data."""
+    entity_id = await _setup(hass, mock_config_entry)
+    assert hass.states.get(entity_id).state == "21.5"
+
+    data = copy.deepcopy(mock_wemportal_api.fetch_data.return_value)
+    del data[DEVICE_ID][SENSOR_KEY]
+    mock_wemportal_api.fetch_data.return_value = data
+    await _tick(hass, freezer, timedelta(seconds=1))
+
+    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+
+    mock_wemportal_api.fetch_data.return_value = {}
+    await _tick(hass, freezer, UPDATE_INTERVAL)
+
+    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE

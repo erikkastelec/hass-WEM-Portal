@@ -50,8 +50,9 @@ class WemPortalEntity(CoordinatorEntity[WemPortalDataUpdateCoordinator]):
         """Return whether the value was refreshed recently enough to show it."""
         if not super().available:
             return False
-        entry = (self.coordinator.data or {}).get(self._device_id, {}).get(self._data_key)
-        return not isinstance(entry, dict) or is_fresh(entry)
+        device_data = (self.coordinator.data or {}).get(self._device_id)
+        entry = device_data.get(self._data_key) if isinstance(device_data, dict) else None
+        return isinstance(entry, dict) and is_fresh(entry)
 
 
 class WemPortalWritableEntity(WemPortalEntity):

@@ -51,7 +51,7 @@ from .exceptions import (
 from .mapper import WemPortalDataMapper
 from .scraper import WemPortalScraper
 from .translations import friendly_name_mapper, translate
-from .utils import UPDATED_AT, freshness
+from .utils import STALE_AFTER, UPDATED_AT, freshness
 
 # Like requests' timeout of 10 s to connect and 10 s between bytes read
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(sock_connect=10, sock_read=10)
@@ -180,6 +180,8 @@ class WemPortalApi:
         self.last_circuit_times_fetch = 0.0
         # Requests that failed last time, so repeated failures are only logged once
         self.failing_requests: set[str] = set()
+        # Last non-online status logged per device, so warnings fire on entry or status change
+        self.offline_devices: dict[str, str] = {}
         self.api_version = None
 
     async def fetch_data(self, enabled_devices=None, include_slow=True):
@@ -237,6 +239,8 @@ class WemPortalApi:
         # The expert page keeps showing the last values while the device is offline or busy,
         # so they only count as refreshed while the API says it's online (unknown in web mode)
         status = device_data.get(f"{device_id}-ConnectionStatus", {}).get("value")
+        if status is None and "ConnectionStatus" in device_data:
+            status = CONNECTION_STATUSES.get(device_data["ConnectionStatus"], "unknown")
         refreshed = status in (None, "online")
         for key, values in scraped.items():
             values["friendlyName"] = translate(self.language, values["friendlyName"])
@@ -246,7 +250,9 @@ class WemPortalApi:
                 values["unit"] = old_values.get("unit")
             values.update(
                 freshness(
-                    self.web_stale_after,
+                    self.web_stale_after
+                    if refreshed
+                    else old_values.get(STALE_AFTER, self.web_stale_after),
                     # A value never refreshed while online has never been fresh
                     None if refreshed else old_values.get(UPDATED_AT, float("-inf")),
                 )
@@ -351,13 +357,14 @@ class WemPortalApi:
 
     async def get_devices(self):
         _LOGGER.debug("Fetching api device data")
+        existing_data = self.data
         self.modules = {}
         self.data = {}
         data = await self.make_api_call(API_DEVICE_READ_URL)
 
         for device in data["Devices"]:
             device_id_str = str(device["ID"])
-            self.data[device_id_str] = {}
+            self.data[device_id_str] = existing_data.get(device_id_str, {})
             self.modules[device_id_str] = {}
             for module in device["Modules"]:
                 self.modules[device_id_str][(module["Index"], module["Type"])] = {
@@ -523,9 +530,10 @@ class WemPortalApi:
         """Refresh and read the values of the devices."""
         target_devices = self._target_devices(enabled_devices)
         _LOGGER.debug("Fetching fresh api data for devices %s", target_devices)
-        now = time.time()
-        fetch_circuit_times = (
-            include_slow and now - self.last_circuit_times_fetch >= SLOW_UPDATE_INTERVAL
+        now = time.monotonic()
+        fetch_circuit_times = include_slow and (
+            self.last_circuit_times_fetch == 0.0
+            or now - self.last_circuit_times_fetch + 10 >= SLOW_UPDATE_INTERVAL
         )
         prev_circuit_times_fetch = self.last_circuit_times_fetch
         if fetch_circuit_times:
@@ -674,8 +682,11 @@ class WemPortalApi:
 
     async def get_statistics(self, enabled_devices=None):
         """Fetch historical statistics from the API, rate limited to once per hour."""
-        now = time.time()
-        if now - self.last_statistics_fetch < SLOW_UPDATE_INTERVAL:
+        now = time.monotonic()
+        if (
+            self.last_statistics_fetch != 0.0
+            and now - self.last_statistics_fetch + 10 < SLOW_UPDATE_INTERVAL
+        ):
             return
             
         prev_statistics_fetch = self.last_statistics_fetch
@@ -774,12 +785,11 @@ class WemPortalApi:
         return self.statistics_modules.get(device_id)
 
     def _log_device_not_online(self, device_id, conn_status) -> None:
-        """Log a device that isn't online as a warning once, then as debug while it stays so."""
-        problem = f"device {device_id} not online"
-        if problem in self.failing_requests:
+        """Log a device that isn't online as a warning on entry or status change."""
+        if self.offline_devices.get(device_id) == conn_status:
             _LOGGER.debug("Device %s is %s. Skipping data polling.", device_id, conn_status)
             return
-        self.failing_requests.add(problem)
+        self.offline_devices[device_id] = conn_status
         _LOGGER.warning(
             "Device %s is %s. Skipping data polling until it is online again.",
             device_id,
@@ -788,9 +798,7 @@ class WemPortalApi:
 
     def _log_device_online(self, device_id) -> None:
         """Log once that a device that wasn't online is online again."""
-        problem = f"device {device_id} not online"
-        if problem in self.failing_requests:
-            self.failing_requests.discard(problem)
+        if self.offline_devices.pop(device_id, None) is not None:
             _LOGGER.info("Device %s is online again", device_id)
 
     def _log_request_failure(self, request: str, exc: Exception) -> None:

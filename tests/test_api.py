@@ -587,12 +587,13 @@ async def test_get_statistics(api: WemPortalApi) -> None:
     refresh = {"GroupTypeDescriptions": [{"GroupType": 1, "Description": " "}]}
     stats = {"Values": [{"Value": 1.0}, {"Value": 2.5}], "Unit": "kWh"}
 
+    before = time.monotonic()
     with patch.object(api, "make_api_call", side_effect=[refresh, stats]):
         await api.get_statistics()
 
     sensor = api.data["1234"]["1234-Energy_1"]
     assert sensor.pop(STALE_AFTER) == SLOW_STALE_AFTER
-    assert sensor.pop(UPDATED_AT) <= time.monotonic()
+    assert before <= sensor.pop(UPDATED_AT) <= time.monotonic()
     assert sensor == {
         "friendlyName": "Heating Energy Yield",
         "ParameterID": "Energy_1",
@@ -916,3 +917,173 @@ async def test_fetch_data_both_mode_scraper_failure(session: ClientSession) -> N
 
     assert api.data["1234"]["scraped"] == old
     assert api.data["1234"][VALUE_KEY][UPDATED_AT] > old[UPDATED_AT]
+
+
+@pytest.mark.parametrize(
+    ("raw_status", "refreshed"),
+    [
+        pytest.param(0, True, id="online"),
+        pytest.param(8, False, id="busy"),
+        pytest.param(50, False, id="offline"),
+    ],
+)
+async def test_scrape_falls_back_to_raw_connection_status(
+    session: ClientSession, raw_status: int, refreshed: bool
+) -> None:
+    """Test both mode uses raw ConnectionStatus from get_devices before status polling."""
+    api = WemPortalApi("test", "test", session, config={"mode": "both", "scan_interval": 900})
+    old = _stamped(time.monotonic() - 60, stale_after=api.web_stale_after)
+    api.data = {"1234": {"ConnectionStatus": raw_status, "scraped": dict(old)}}
+
+    with patch.object(WemPortalScraper, "scrape", return_value={"scraped": dict(SCRAPED)}):
+        await api._scrape()
+
+    entry = api.data["1234"]["scraped"]
+    assert (entry[UPDATED_AT] > old[UPDATED_AT]) is refreshed
+
+
+async def test_scrape_not_refreshed_preserves_shorter_stale_after(
+    session: ClientSession,
+) -> None:
+    """Test a non-refreshed scrape does not lengthen an existing api_stale_after."""
+    api = WemPortalApi("test", "test", session, config={"mode": "both"})
+    old = _stamped(time.monotonic() - 60, stale_after=api.api_stale_after)
+    api.data = {
+        "1234": {
+            "1234-ConnectionStatus": {"value": "offline"},
+            "scraped": dict(old),
+        }
+    }
+
+    with patch.object(WemPortalScraper, "scrape", return_value={"scraped": dict(SCRAPED)}):
+        await api._scrape()
+
+    entry = api.data["1234"]["scraped"]
+    assert entry[STALE_AFTER] == api.api_stale_after
+    assert entry[UPDATED_AT] == old[UPDATED_AT]
+
+
+async def test_get_devices_preserves_existing_data_and_drops_removed(
+    api: WemPortalApi,
+) -> None:
+    """Test get_devices retains existing entries/stamps for present devices only."""
+    old = _stamped(time.monotonic() - 60)
+    api.data = {
+        "1234": {VALUE_KEY: dict(old), "1234-ConnectionStatus": {"value": "offline"}},
+        "9999": {VALUE_KEY: dict(old)},
+    }
+    devices = {
+        "Devices": [
+            {"ID": 1234, "ConnectionStatus": 0, "Modules": []},
+        ]
+    }
+
+    with patch.object(api, "make_api_call", return_value=devices):
+        await api.get_devices()
+
+    assert list(api.data) == ["1234"]
+    assert api.data["1234"][VALUE_KEY] == old
+    assert api.data["1234"]["1234-ConnectionStatus"] == {"value": "offline"}
+    assert api.data["1234"]["ConnectionStatus"] == 0
+
+
+def test_log_device_not_online_warns_on_transition(
+    api: WemPortalApi, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test offline logging warns on status transition, suppresses repeats, and logs recovery."""
+    with caplog.at_level(logging.DEBUG, logger="custom_components.wemportal"):
+        api._log_device_not_online("1234", "busy")
+        api._log_device_not_online("1234", "busy")
+        api._log_device_not_online("1234", "offline")
+        api._log_device_not_online("1234", "offline")
+        api._log_device_online("1234")
+        api._log_device_online("1234")
+
+    assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
+        ("WARNING", "Device 1234 is busy. Skipping data polling until it is online again."),
+        ("DEBUG", "Device 1234 is busy. Skipping data polling."),
+        ("WARNING", "Device 1234 is offline. Skipping data polling until it is online again."),
+        ("DEBUG", "Device 1234 is offline. Skipping data polling."),
+        ("INFO", "Device 1234 is online again"),
+    ]
+
+
+async def test_slow_fetch_monotonic_and_slack(api: WemPortalApi) -> None:
+    """Test slow fetches use monotonic time with 10 s slack and run initially below 1 h."""
+    api.data = {"1234": {}}
+    api.modules = {"1234": {}}
+    api.statistics_modules = {"1234": 1}
+    refresh = {"GroupTypeDescriptions": [{"GroupType": 1, "Description": " "}]}
+    stats = {"Values": [{"Value": 2.5}], "Unit": "kWh"}
+
+    # Even with monotonic uptime < SLOW_UPDATE_INTERVAL, first poll runs (0.0 sentinel)
+    with (
+        patch("custom_components.wemportal.wemportalapi.time.monotonic", return_value=100.0),
+        patch.object(
+            api, "make_api_call", return_value={"ConnectionStatus": 0, "Modules": []}
+        ),
+        patch.object(api, "get_circuit_times") as mock_circuit_times,
+        patch.object(api, "get_statistics"),
+    ):
+        await api.get_data()
+        assert mock_circuit_times.call_count == 1
+        assert api.last_circuit_times_fetch == 100.0
+
+    # 11 s early: skipped
+    with (
+        patch(
+            "custom_components.wemportal.wemportalapi.time.monotonic",
+            return_value=100.0 + SLOW_UPDATE_INTERVAL - 11,
+        ),
+        patch.object(
+            api, "make_api_call", return_value={"ConnectionStatus": 0, "Modules": []}
+        ),
+        patch.object(api, "get_circuit_times") as mock_circuit_times,
+        patch.object(api, "get_statistics"),
+    ):
+        await api.get_data()
+        assert mock_circuit_times.call_count == 0
+
+    # 10 s early (within slack): fetched
+    with (
+        patch(
+            "custom_components.wemportal.wemportalapi.time.monotonic",
+            return_value=100.0 + SLOW_UPDATE_INTERVAL - 10,
+        ),
+        patch.object(
+            api, "make_api_call", return_value={"ConnectionStatus": 0, "Modules": []}
+        ),
+        patch.object(api, "get_circuit_times") as mock_circuit_times,
+        patch.object(api, "get_statistics"),
+    ):
+        await api.get_data()
+        assert mock_circuit_times.call_count == 1
+
+    # Same contract for get_statistics()
+    with (
+        patch("custom_components.wemportal.wemportalapi.time.monotonic", return_value=100.0),
+        patch.object(api, "make_api_call", side_effect=[refresh, stats]) as mock_call,
+    ):
+        await api.get_statistics()
+        assert mock_call.call_count == 2
+        assert api.last_statistics_fetch == 100.0
+
+    with (
+        patch(
+            "custom_components.wemportal.wemportalapi.time.monotonic",
+            return_value=100.0 + SLOW_UPDATE_INTERVAL - 11,
+        ),
+        patch.object(api, "make_api_call", side_effect=[refresh, stats]) as mock_call,
+    ):
+        await api.get_statistics()
+        assert mock_call.call_count == 0
+
+    with (
+        patch(
+            "custom_components.wemportal.wemportalapi.time.monotonic",
+            return_value=100.0 + SLOW_UPDATE_INTERVAL - 10,
+        ),
+        patch.object(api, "make_api_call", side_effect=[refresh, stats]) as mock_call,
+    ):
+        await api.get_statistics()
+        assert mock_call.call_count == 2
