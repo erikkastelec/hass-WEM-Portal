@@ -1,8 +1,17 @@
 """Data mapper for mapping API values to Home Assistant platforms."""
 
 from collections import defaultdict
+import re
+
 from .translations import friendly_name_mapper, translate
 from .const import WemDataType
+
+_NON_WORD_RE = re.compile(r"[^a-zA-Z0-9äöüß]")
+
+
+def _tokenize(text: str) -> set[str]:
+    """Split text into lowercase alphanumeric tokens."""
+    return set(_NON_WORD_RE.sub(" ", text.lower()).split())
 
 
 def sanitize_value(value_str):
@@ -170,28 +179,29 @@ class WemPortalDataMapper:
         # Process read-only sensors and fallback for unknown writeable datatypes
         for key, sensor in parsed_sensors.items():
             if not sensor["IsWriteable"] or key not in api_data.get(device_id, {}):
-                if mode == "both" and len(api_data.keys()) < 2:
+                if mode == "both" and len(api_data) < 2:
                     param_id = sensor["ParameterID"]
                     if param_id not in scraping_mapper:
                         for scraped_entity, scraped_data in api_data[device_id].items():
                             if not isinstance(scraped_data, dict):
                                 continue
                             scraped_entity_id = scraped_data.get("ParameterID", "")
-                            try:
-                                import re
-                                scraped_part = scraped_entity_id.split("-")[1]
-                                translated_scraped = translate(language, friendly_name_mapper(scraped_part))
-                                
-                                def tokenize(text):
-                                    return set(re.sub(r'[^a-zA-Z0-9äöüß]', ' ', text.lower()).split())
-                                    
-                                sensor_words = tokenize(sensor["friendlyName"])
-                                scraped_words = tokenize(translated_scraped)
-                                
-                                if scraped_words and scraped_words.issubset(sensor_words):
-                                    scraping_mapper.setdefault(param_id, []).append(scraped_entity_id)
-                            except IndexError:
-                                pass
+                            if not isinstance(scraped_entity_id, str):
+                                continue
+                            _, sep, scraped_part = scraped_entity_id.partition("-")
+                            if not sep or not scraped_part:
+                                continue
+
+                            translated_scraped = translate(
+                                language, friendly_name_mapper(scraped_part)
+                            )
+                            sensor_words = _tokenize(sensor["friendlyName"])
+                            scraped_words = _tokenize(translated_scraped)
+
+                            if scraped_words and scraped_words.issubset(sensor_words):
+                                scraping_mapper.setdefault(param_id, []).append(
+                                    scraped_entity_id
+                                )
 
                         if param_id not in scraping_mapper:
                             scraping_mapper[param_id] = [key]
