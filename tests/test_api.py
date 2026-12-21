@@ -221,6 +221,36 @@ async def test_make_api_call_maintenance(
     mock_login.assert_not_called()
 
 
+async def test_make_api_call_non_json_response(
+    api: WemPortalApi, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test HTTP 200 non-JSON HTML raises WemPortalError without re-login."""
+    aioclient_mock.post(URL, status=200, text="<html><body>Error</body></html>")
+
+    with (
+        patch.object(api, "api_login") as mock_login,
+        pytest.raises(WemPortalError, match="non-JSON response") as exc_info,
+    ):
+        await api.make_api_call(URL, data={"DeviceID": 1})
+
+    assert not isinstance(exc_info.value, ValueError)
+    assert isinstance(exc_info.value.__cause__, ValueError)
+    assert aioclient_mock.call_count == 1
+    assert api.valid_login is True
+    mock_login.assert_not_called()
+
+
+@pytest.mark.parametrize("body", ["", "   "])
+async def test_make_api_call_empty_body(
+    api: WemPortalApi, aioclient_mock: AiohttpClientMocker, body: str
+) -> None:
+    """Test HTTP 200 empty or whitespace-only body returns None."""
+    aioclient_mock.post(URL, status=200, text=body)
+
+    assert await api.make_api_call(URL, data={"DeviceID": 1}) is None
+    assert api.valid_login is True
+
+
 async def test_get_parameters_unsupported_module(
     api: WemPortalApi, aioclient_mock: AiohttpClientMocker
 ) -> None:

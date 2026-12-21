@@ -374,7 +374,15 @@ class WemPortalApi:
                 ) from exc
 
             _LOGGER.debug("Response %s from %s", status, url)
-            parsed = json.loads(body) if body else None
+            parsed = None
+            if body and body.strip():
+                try:
+                    parsed = json.loads(body)
+                except ValueError as exc:
+                    _LOGGER.debug("Non-JSON response from %s: %.200s", url, body)
+                    raise WemPortalError(
+                        f"{DATA_GATHERING_ERROR} Received non-JSON response from {url}"
+                    ) from exc
             if isinstance(parsed, dict):
                 _raise_for_maintenance(parsed.get("Status"), parsed.get("Message"))
             return parsed
