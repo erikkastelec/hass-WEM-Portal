@@ -51,7 +51,11 @@ def _parse_value(raw_value: str, name: str) -> tuple[float | str | None, str | N
     if not unit:
         if any(x in name for x in TEMPERATURE_KEYWORDS):
             unit = "°C"
-        elif any(x in name for x in PERCENTAGE_KEYWORDS):
+        elif (
+            lowered not in BOOLEAN_OFF_STRINGS
+            and lowered not in BOOLEAN_ON_STRINGS
+            and any(x in name for x in PERCENTAGE_KEYWORDS)
+        ):
             unit = "%"
     return value, unit
 

@@ -164,6 +164,32 @@ async def test_maintenance_keeps_polling(
         assert hass.states.get(entity_id).state == "21.5"
 
 
+async def test_maintenance_does_not_count_toward_recreate(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test a MaintenanceError followed by one WemPortalError does not recreate the API."""
+    await _setup(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+    initial_api = coordinator.api
+
+    with patch.object(
+        coordinator, "_create_api", side_effect=lambda *args, **kwargs: MagicMock()
+    ) as mock_create_api:
+        mock_wemportal_api.fetch_data.side_effect = MaintenanceError("Under maintenance")
+        await _tick(hass, freezer, timedelta(seconds=1))
+        assert coordinator.num_failed == 0
+        assert coordinator.api is initial_api
+
+        mock_wemportal_api.fetch_data.side_effect = WemPortalError("Server error")
+        await _tick(hass, freezer, UPDATE_INTERVAL)
+        assert coordinator.num_failed == 1
+        assert coordinator.api is initial_api
+        mock_create_api.assert_not_called()
+
+
 async def test_disabled_devices_not_fetched(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,

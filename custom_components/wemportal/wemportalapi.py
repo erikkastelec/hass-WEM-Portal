@@ -6,6 +6,7 @@ Weishaupt webscraping and API library
 import asyncio
 import copy
 import json
+import math
 import time
 
 import aiohttp
@@ -117,7 +118,11 @@ def _parse_statistics_response(response):
         return None
     latest = values[-1]
     latest_value = latest.get("Value") if isinstance(latest, dict) else None
-    if latest_value is None or isinstance(latest_value, bool):
+    if (
+        isinstance(latest_value, bool)
+        or not isinstance(latest_value, (int, float))
+        or not math.isfinite(latest_value)
+    ):
         return None
     return unit.strip(), latest_value
 
@@ -216,8 +221,8 @@ class WemPortalApi:
                 or time.monotonic() - self.last_scraping_update + 10 > self.scan_interval
             ):
                 try:
-                    await self._scrape()
-                    self.last_scraping_update = time.monotonic()
+                    if await self._scrape():
+                        self.last_scraping_update = time.monotonic()
                 except Exception as exc:
                     # Don't raise, so the API can still fetch the bulk of the data
                     _LOGGER.warning("Web scraper failed this cycle. Falling back to API only. Error: %s", exc)
@@ -276,6 +281,7 @@ class WemPortalApi:
                 )
             )
             device_data[key] = values
+        return refreshed
 
     async def api_login(self):
         payload = {
@@ -554,6 +560,7 @@ class WemPortalApi:
             or now - self.last_circuit_times_fetch + 10 >= SLOW_UPDATE_INTERVAL
         )
         prev_circuit_times_fetch = self.last_circuit_times_fetch
+        fetched_any_circuit_times = False
         if fetch_circuit_times:
             self.last_circuit_times_fetch = now
         try:
@@ -636,10 +643,14 @@ class WemPortalApi:
                     self.valid_login = False
 
                 if fetch_circuit_times:
+                    fetched_any_circuit_times = True
                     await self.get_circuit_times(device_id)
         except MaintenanceError:
             self.last_circuit_times_fetch = prev_circuit_times_fetch
             raise
+
+        if fetch_circuit_times and not fetched_any_circuit_times:
+            self.last_circuit_times_fetch = prev_circuit_times_fetch
 
         if include_slow:
             await self.get_statistics(enabled_devices)
@@ -722,7 +733,14 @@ class WemPortalApi:
                 group_types = refresh_resp.get("GroupTypeDescriptions", [])
                 if not group_types:
                     continue
-                module_index = await self._find_statistics_module(device_id, group_types[0].get("GroupType"))
+                group_ids = [
+                    g.get("GroupType")
+                    for g in group_types
+                    if g.get("GroupType") is not None
+                ]
+                if not group_ids:
+                    continue
+                module_index = await self._find_statistics_module(device_id, group_ids)
                 if module_index is None:
                     self._log_request_failure(
                         f"Statistics (device {device_id})",
@@ -789,16 +807,16 @@ class WemPortalApi:
             do_retry=do_retry,
         )
 
-    async def _find_statistics_module(self, device_id, group_id):
+    async def _find_statistics_module(self, device_id, group_ids):
         """Return the index of the device module that has the statistics, if any."""
         # Which device module has them differs per installation, so try each once
-        if device_id not in self.statistics_modules:
+        if device_id not in self.statistics_modules and group_ids:
             candidates = self.statistics_module_candidates.get(device_id, [])
             probe_indexes = list(dict.fromkeys([*candidates, *range(STATISTICS_MODULE_PROBE_LIMIT)]))
             for module_index in probe_indexes:
                 try:
                     resp = await self._read_statistics(
-                        device_id, module_index, group_id, do_retry=False
+                        device_id, module_index, group_ids[0], do_retry=False
                     )
                 except MaintenanceError:
                     raise
@@ -807,11 +825,31 @@ class WemPortalApi:
                     continue
                 # Some indexes answer 200 with an empty, unit-less placeholder
                 # instead of erroring; only accept a module with a real series.
-                if _parse_statistics_response(resp) is None:
-                    _LOGGER.debug("Device module %s returned placeholder statistics, skipping", module_index)
-                    continue
-                self.statistics_modules[device_id] = module_index
-                break
+                if _parse_statistics_response(resp) is not None:
+                    self.statistics_modules[device_id] = module_index
+                    break
+                # The module exists, so check remaining groups in case the first is empty
+                for other_group_id in group_ids[1:]:
+                    try:
+                        resp = await self._read_statistics(
+                            device_id, module_index, other_group_id, do_retry=False
+                        )
+                    except MaintenanceError:
+                        raise
+                    except WemPortalError as exc:
+                        _LOGGER.debug(
+                            "Device module %s group %s has no statistics: %s",
+                            module_index,
+                            other_group_id,
+                            exc,
+                        )
+                        continue
+                    if _parse_statistics_response(resp) is not None:
+                        self.statistics_modules[device_id] = module_index
+                        break
+                if device_id in self.statistics_modules:
+                    break
+                _LOGGER.debug("Device module %s returned placeholder statistics, skipping", module_index)
         return self.statistics_modules.get(device_id)
 
     def _log_device_not_online(self, device_id, conn_status) -> None:

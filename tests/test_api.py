@@ -411,7 +411,7 @@ async def test_maintenance_propagates_from_helpers(api: WemPortalApi) -> None:
         patch.object(api, "_read_statistics", side_effect=maintenance),
         pytest.raises(MaintenanceError),
     ):
-        await api._find_statistics_module("1234", 1)
+        await api._find_statistics_module("1234", [1])
 
     with (
         patch.object(api, "make_api_call", side_effect=maintenance),
@@ -563,7 +563,7 @@ async def test_find_statistics_module_skips_placeholders_and_empty_body(
     with patch.object(
         api, "_read_statistics", side_effect=[invalid_response, valid_response]
     ) as mock_read:
-        module_index = await api._find_statistics_module("1234", 1)
+        module_index = await api._find_statistics_module("1234", [1])
 
     assert module_index == 1
     assert api.statistics_modules == {"1234": 1}
@@ -580,8 +580,15 @@ async def test_find_statistics_module_skips_placeholders_and_empty_body(
         [],
         {"Unit": None, "Values": [{"Value": 0.0}]},
         {"Unit": "  ", "Values": [{"Value": 0.0}]},
+        {"Unit": "kWh", "Values": []},
         {"Unit": "kWh", "Values": [{"Other": 1.0}]},
         {"Unit": "kWh", "Values": [None]},
+        {"Unit": "kWh", "Values": [{"Value": ""}]},
+        {"Unit": "kWh", "Values": [{"Value": "--"}]},
+        {"Unit": "kWh", "Values": [{"Value": "NaN"}]},
+        {"Unit": "kWh", "Values": [{"Value": float("nan")}]},
+        {"Unit": "kWh", "Values": [{"Value": float("inf")}]},
+        {"Unit": "kWh", "Values": [{"Value": True}]},
     ],
 )
 async def test_get_statistics_skips_placeholder_without_recording_group_or_refreshing(
@@ -634,6 +641,27 @@ async def test_get_statistics_skips_placeholder_without_recording_group_or_refre
     assert len(group_debugs) == 1
 
 
+async def test_find_statistics_module_falls_back_to_later_group(api: WemPortalApi) -> None:
+    """Test probing falls back to later groups only when the first returns a placeholder."""
+    api.statistics_module_candidates = {"1234": [0, 1]}
+    placeholder = {"Unit": None, "Values": [{"Value": 0.0}]}
+    valid = {"Unit": "kWh", "Values": [{"Value": 42.0}]}
+
+    with patch.object(
+        api,
+        "_read_statistics",
+        side_effect=[WemPortalError("400"), placeholder, valid],
+    ) as mock_read:
+        module_index = await api._find_statistics_module("1234", [3, 1])
+
+    assert module_index == 1
+    assert api.statistics_modules == {"1234": 1}
+    assert [
+        (call.args[1], call.args[2], call.kwargs.get("do_retry"))
+        for call in mock_read.call_args_list
+    ] == [(0, 3, False), (1, 3, False), (1, 1, False)]
+
+
 async def test_find_statistics_module_stops_on_maintenance(api: WemPortalApi) -> None:
     """Test MaintenanceError immediately stops module probing."""
     api.statistics_module_candidates = {"1234": [0, 1]}
@@ -642,7 +670,7 @@ async def test_find_statistics_module_stops_on_maintenance(api: WemPortalApi) ->
         patch.object(api, "_read_statistics", side_effect=MaintenanceError("down")) as mock_read,
         pytest.raises(MaintenanceError),
     ):
-        await api._find_statistics_module("1234", 1)
+        await api._find_statistics_module("1234", [1])
 
     assert mock_read.call_count == 1
 
@@ -1037,6 +1065,41 @@ async def test_scrape_new_value_of_offline_device(session: ClientSession) -> Non
         await api._scrape()
 
     assert not is_fresh(api.data["1234"]["scraped"])
+
+
+async def test_get_data_all_busy_restores_circuit_times_fetch(api: WemPortalApi) -> None:
+    """Test last_circuit_times_fetch is restored when all devices are busy."""
+    api.data = {"1234": {}}
+    api.modules = copy.deepcopy(MODULES)
+    api.last_circuit_times_fetch = 0.0
+
+    with (
+        patch.object(api, "make_api_call", side_effect=[STATUS_BUSY]),
+        patch.object(api, "get_circuit_times") as mock_circuit_times,
+        patch.object(api, "get_statistics"),
+    ):
+        await api.get_data(include_slow=True)
+
+    mock_circuit_times.assert_not_called()
+    assert api.last_circuit_times_fetch == 0.0
+
+
+async def test_fetch_data_both_mode_not_refreshed_does_not_bump_scrape_time(
+    session: ClientSession,
+) -> None:
+    """Test both mode does not bump last_scraping_update when _scrape() returns False."""
+    api = WemPortalApi("test", "test", session, config={"mode": "both"})
+    api.data = {"1234": {"1234-ConnectionStatus": {"value": "offline"}}}
+    api.modules = copy.deepcopy(MODULES)
+    api.valid_login = True
+
+    with (
+        patch.object(WemPortalScraper, "scrape", return_value={"scraped": dict(SCRAPED)}),
+        patch.object(api, "get_data"),
+    ):
+        await api.fetch_data(include_slow=False)
+
+    assert api.last_scraping_update is None
 
 
 async def test_fetch_data_both_mode_scraper_failure(session: ClientSession) -> None:

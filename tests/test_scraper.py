@@ -174,6 +174,8 @@ def test_parse_expert_page(
         pytest.param("STOP", ("STOP", None), id="stop"),
         pytest.param("OFFEN", ("OFFEN", None), id="offen"),
         pytest.param("ZU", ("ZU", None), id="zu"),
+        pytest.param("aus", (0.0, None), id="aus"),
+        pytest.param("ein", (1.0, None), id="ein"),
         pytest.param("foo%", ("foo%", None), id="text_with_percent"),
     ],
 )
