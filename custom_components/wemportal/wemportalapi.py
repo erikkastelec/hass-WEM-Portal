@@ -105,6 +105,19 @@ def _statistics_group_name(group, language):
     return name if "energy" in name.lower() else f"{name} Energy"
 
 
+def _parse_statistics_response(response):
+    """Return (unit, values) if a statistics response holds a real series, else None."""
+    if not isinstance(response, dict):
+        return None
+    unit = response.get("Unit")
+    values = response.get("Values")
+    if not isinstance(unit, str) or not unit.strip():
+        return None
+    if not isinstance(values, list) or not values:
+        return None
+    return unit.strip(), values
+
+
 def _response_details(body):
     """Return the internal status and message of a mobile API response body."""
     try:
@@ -719,20 +732,25 @@ class WemPortalApi:
 
                     try:
                         stats_resp = await self._read_statistics(device_id, module_index, group_id)
-                        
+
+                        parsed = _parse_statistics_response(stats_resp)
+                        if parsed is None:
+                            continue
+                        unit, values = parsed
+                        latest = values[-1]
+                        latest_value = latest.get("Value") if isinstance(latest, dict) else None
+                        if latest_value is None:
+                            continue
+
                         self._log_request_success(request)
                         self.statistics_groups.setdefault(device_id, set()).add(group_id)
-                        unit = stats_resp.get("Unit")
-                        values = stats_resp.get("Values", [])
-                        if not values or not unit:
-                            continue
 
                         # The last entry is this year's running total
                         sensor_name = f"Energy_{group_id}"
                         self.data[device_id][f"{device_id}-{sensor_name}"] = _virtual_sensor(
                             _statistics_group_name(group, self.language),
                             sensor_name,
-                            values[-1].get("Value", 0.0),
+                            latest_value,
                             "mdi:lightning-bolt",
                             unit=unit,
                             device_class="energy",
@@ -754,7 +772,7 @@ class WemPortalApi:
             except Exception as exc:
                 self._log_request_failure(f"Statistics (device {device_id})", exc)
 
-    async def _read_statistics(self, device_id, module_index, group_id):
+    async def _read_statistics(self, device_id, module_index, group_id, do_retry=True):
         """Read the yearly statistics of a group from a device module."""
         await asyncio.sleep(2)  # Avoid hammering the API
         return await self.make_api_call(
@@ -768,6 +786,7 @@ class WemPortalApi:
                 # Yearly range: day and month lists end in placeholders for periods that aren't over
                 "Type": 3,
             },
+            do_retry=do_retry,
         )
 
     async def _find_statistics_module(self, device_id, group_id):
@@ -778,7 +797,9 @@ class WemPortalApi:
             probe_indexes = list(dict.fromkeys([*candidates, *range(STATISTICS_MODULE_PROBE_LIMIT)]))
             for module_index in probe_indexes:
                 try:
-                    resp = await self._read_statistics(device_id, module_index, group_id)
+                    resp = await self._read_statistics(
+                        device_id, module_index, group_id, do_retry=False
+                    )
                 except MaintenanceError:
                     raise
                 except WemPortalError as exc:
@@ -786,7 +807,7 @@ class WemPortalApi:
                     continue
                 # Some indexes answer 200 with an empty, unit-less placeholder
                 # instead of erroring; only accept a module with a real series.
-                if not resp.get("Unit") or not resp.get("Values"):
+                if _parse_statistics_response(resp) is None:
                     _LOGGER.debug("Device module %s returned placeholder statistics, skipping", module_index)
                     continue
                 self.statistics_modules[device_id] = module_index

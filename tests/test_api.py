@@ -17,6 +17,7 @@ from custom_components.wemportal.const import (
     API_LOGIN_URL,
     SLOW_STALE_AFTER,
     SLOW_UPDATE_INTERVAL,
+    STATISTICS_MODULE_PROBE_LIMIT,
 )
 from custom_components.wemportal.exceptions import (
     AuthError,
@@ -500,13 +501,144 @@ async def test_get_statistics_without_module(
     refresh = {"GroupTypeDescriptions": [{"GroupType": 1, "Description": ""}]}
 
     with patch.object(
-        api, "make_api_call", side_effect=[refresh, WemPortalError("invalid")]
-    ):
+        api,
+        "make_api_call",
+        side_effect=[refresh, *([WemPortalError("invalid")] * STATISTICS_MODULE_PROBE_LIMIT)],
+    ) as mock_call:
         await api.get_statistics()
 
+    probed_indexes = [
+        call.kwargs["data"]["ModuleIndex"]
+        for call in mock_call.call_args_list
+        if "GroupType" in call.kwargs["data"]
+    ]
+    assert probed_indexes == list(range(STATISTICS_MODULE_PROBE_LIMIT))
     assert api.statistics_modules == {}
     assert "1234-Energy_1" not in api.data["1234"]
     assert "No device module returned statistics" in caplog.text
+
+
+async def test_get_statistics_fallback_probe_without_type9_candidates(
+    api: WemPortalApi,
+) -> None:
+    """Test probing falls back to indexes 0..N when there are no Type 9 candidates."""
+    api.data = {"1234": {}}
+    api.statistics_module_candidates = {"1234": []}
+    refresh = {"GroupTypeDescriptions": [{"GroupType": 1, "Description": ""}]}
+    placeholder = {"Unit": None, "Values": [{"Value": 0.0}]}
+    stats = {"Unit": "kWh", "Values": [{"Value": 123.4}]}
+
+    with patch.object(
+        api, "make_api_call", side_effect=[refresh, placeholder, stats, stats]
+    ):
+        await api.get_statistics()
+
+    assert api.statistics_modules == {"1234": 1}
+    sensor = api.data["1234"]["1234-Energy_1"]
+    assert sensor["value"] == 123.4
+    assert sensor["unit"] == "kWh"
+    assert sensor[STALE_AFTER] == SLOW_STALE_AFTER
+
+
+@pytest.mark.parametrize(
+    "invalid_response",
+    [
+        None,
+        [],
+        {"Unit": None, "Values": [{"Value": 0.0}]},
+        {"Unit": "   ", "Values": [{"Value": 0.0}]},
+        {"Unit": "kWh", "Values": []},
+    ],
+)
+async def test_find_statistics_module_skips_placeholders_and_empty_body(
+    api: WemPortalApi, invalid_response: object
+) -> None:
+    """Test module probing skips empty/placeholder bodies and disables auth retries."""
+    api.statistics_module_candidates = {"1234": [0, 1]}
+    valid_response = {"Unit": "kWh", "Values": [{"Value": 42.0}]}
+
+    with patch.object(
+        api, "_read_statistics", side_effect=[invalid_response, valid_response]
+    ) as mock_read:
+        module_index = await api._find_statistics_module("1234", 1)
+
+    assert module_index == 1
+    assert api.statistics_modules == {"1234": 1}
+    assert [call.kwargs.get("do_retry") for call in mock_read.call_args_list] == [
+        False,
+        False,
+    ]
+
+
+@pytest.mark.parametrize(
+    "invalid_response",
+    [
+        {"Unit": None, "Values": [{"Value": 0.0}]},
+        {"Unit": "  ", "Values": [{"Value": 0.0}]},
+        {"Unit": "kWh", "Values": [{"Other": 1.0}]},
+    ],
+)
+async def test_get_statistics_skips_placeholder_without_recording_group_or_refreshing(
+    api: WemPortalApi,
+    caplog: pytest.LogCaptureFixture,
+    invalid_response: dict,
+) -> None:
+    """Test invalid statistics payloads leave existing values untouched and unrecorded."""
+    old_updated_at = time.monotonic() - 60
+    existing_sensor = {
+        "friendlyName": "Heating Energy Yield",
+        "ParameterID": "Energy_1",
+        "unit": "kWh",
+        "value": 99.5,
+        UPDATED_AT: old_updated_at,
+        STALE_AFTER: SLOW_STALE_AFTER,
+    }
+    api.data = {"1234": {"1234-Energy_1": dict(existing_sensor)}}
+    api.statistics_modules = {"1234": 1}
+    refresh = {"GroupTypeDescriptions": [{"GroupType": 1, "Description": ""}]}
+
+    with (
+        caplog.at_level(logging.DEBUG),
+        patch.object(
+            api,
+            "make_api_call",
+            side_effect=[refresh, invalid_response, refresh, WemPortalError("boom")],
+        ),
+    ):
+        await api.get_statistics()
+        assert api.data["1234"]["1234-Energy_1"] == existing_sensor
+        assert 1 not in api.statistics_groups.get("1234", set())
+
+        api.last_statistics_fetch -= SLOW_UPDATE_INTERVAL
+        await api.get_statistics()
+
+    group_warnings = [
+        record
+        for record in caplog.records
+        if "Statistics for group 1 (device 1234)" in record.getMessage()
+        and record.levelno >= logging.WARNING
+    ]
+    group_debugs = [
+        record
+        for record in caplog.records
+        if "Failed to fetch Statistics for group 1 (device 1234): boom" in record.getMessage()
+        and record.levelno == logging.DEBUG
+    ]
+    assert group_warnings == []
+    assert len(group_debugs) == 1
+
+
+async def test_find_statistics_module_stops_on_maintenance(api: WemPortalApi) -> None:
+    """Test MaintenanceError immediately stops module probing."""
+    api.statistics_module_candidates = {"1234": [0, 1]}
+
+    with (
+        patch.object(api, "_read_statistics", side_effect=MaintenanceError("down")) as mock_read,
+        pytest.raises(MaintenanceError),
+    ):
+        await api._find_statistics_module("1234", 1)
+
+    assert mock_read.call_count == 1
 
 
 async def test_get_statistics_unavailable_group(
