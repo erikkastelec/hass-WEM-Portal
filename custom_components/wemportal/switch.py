@@ -4,14 +4,26 @@ Switch platform for wemportal component
 
 from typing import override
 
-from homeassistant.components.switch import SwitchEntity
+from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import _LOGGER
 from .coordinator import WemPortalConfigEntry
 from .entity import WemPortalWritableEntity
-from .utils import fix_value_and_uom
+
+
+def _is_on_value(val) -> bool | None:
+    """Return the switch state represented by a portal value."""
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val == 1
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "1.0", "on", "ein", "true")
+    return False
 
 
 async def async_setup_entry(
@@ -38,7 +50,7 @@ async def async_setup_entry(
 
 
 class WemPortalSwitch(WemPortalWritableEntity, SwitchEntity):
-    """Representation of a WEM Portal Sensor."""
+    """Representation of a WEM Portal switch."""
 
     def __init__(
         self,
@@ -48,16 +60,13 @@ class WemPortalSwitch(WemPortalWritableEntity, SwitchEntity):
         _unique_id,
         entity_data,
     ) -> None:
-        """Initialize the sensor."""
+        """Initialize the switch."""
         super().__init__(coordinator, config_entry, device_id, _unique_id, entity_data)
 
-        val, uom = fix_value_and_uom(entity_data["value"], entity_data["unit"])
+        self._attr_is_on = _is_on_value(entity_data["value"])
+        self._attr_device_class = SwitchDeviceClass.SWITCH
 
-        self._attr_unit = uom
-        self._attr_is_on = (val == 1.0 or val == "on")
-        self._attr_device_class = "switch"  # type: ignore
-
-        _LOGGER.debug('Init switch: %s: "%s" [%s]', self._attr_name, self._attr_is_on, self._attr_unit)
+        _LOGGER.debug('Init switch: %s: "%s"', self._attr_name, self._attr_is_on)
 
     @override
     async def async_turn_on(self, **kwargs) -> None:
@@ -77,13 +86,13 @@ class WemPortalSwitch(WemPortalWritableEntity, SwitchEntity):
         """Handle updated data from the coordinator."""
         try:
             temp_val = self.coordinator.data[self._device_id][self._data_key]["value"]
-            self._attr_is_on = (temp_val == 1)
-            
-            _LOGGER.debug('Update switch: %s: "%s" [%s]', self._attr_name, self._attr_is_on, self._attr_unit)
+            self._attr_is_on = _is_on_value(temp_val)
+
+            _LOGGER.debug('Update switch: %s: "%s"', self._attr_name, self._attr_is_on)
 
         except KeyError:
             self._attr_is_on = None
             _LOGGER.warning("Can't find %s", self._attr_unique_id)
-            _LOGGER.debug("Sensor data %s", self.coordinator.data)
+            _LOGGER.debug("Switch data %s", self.coordinator.data)
 
         self.async_write_ha_state()
