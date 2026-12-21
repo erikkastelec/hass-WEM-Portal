@@ -534,6 +534,7 @@ async def test_get_statistics_fallback_probe_without_type9_candidates(
         await api.get_statistics()
 
     assert api.statistics_modules == {"1234": 1}
+    assert api.statistics_groups == {"1234": {1}}
     sensor = api.data["1234"]["1234-Energy_1"]
     assert sensor["value"] == 123.4
     assert sensor["unit"] == "kWh"
@@ -548,6 +549,8 @@ async def test_get_statistics_fallback_probe_without_type9_candidates(
         {"Unit": None, "Values": [{"Value": 0.0}]},
         {"Unit": "   ", "Values": [{"Value": 0.0}]},
         {"Unit": "kWh", "Values": []},
+        {"Unit": "kWh", "Values": [{"Other": 1.0}]},
+        {"Unit": "kWh", "Values": [None]},
     ],
 )
 async def test_find_statistics_module_skips_placeholders_and_empty_body(
@@ -573,15 +576,18 @@ async def test_find_statistics_module_skips_placeholders_and_empty_body(
 @pytest.mark.parametrize(
     "invalid_response",
     [
+        None,
+        [],
         {"Unit": None, "Values": [{"Value": 0.0}]},
         {"Unit": "  ", "Values": [{"Value": 0.0}]},
         {"Unit": "kWh", "Values": [{"Other": 1.0}]},
+        {"Unit": "kWh", "Values": [None]},
     ],
 )
 async def test_get_statistics_skips_placeholder_without_recording_group_or_refreshing(
     api: WemPortalApi,
     caplog: pytest.LogCaptureFixture,
-    invalid_response: dict,
+    invalid_response: object,
 ) -> None:
     """Test invalid statistics payloads leave existing values untouched and unrecorded."""
     old_updated_at = time.monotonic() - 60

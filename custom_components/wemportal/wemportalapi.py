@@ -106,7 +106,7 @@ def _statistics_group_name(group, language):
 
 
 def _parse_statistics_response(response):
-    """Return (unit, values) if a statistics response holds a real series, else None."""
+    """Return (unit, latest_value) if a statistics response holds a real series, else None."""
     if not isinstance(response, dict):
         return None
     unit = response.get("Unit")
@@ -115,7 +115,11 @@ def _parse_statistics_response(response):
         return None
     if not isinstance(values, list) or not values:
         return None
-    return unit.strip(), values
+    latest = values[-1]
+    latest_value = latest.get("Value") if isinstance(latest, dict) else None
+    if latest_value is None or isinstance(latest_value, bool):
+        return None
+    return unit.strip(), latest_value
 
 
 def _response_details(body):
@@ -736,11 +740,7 @@ class WemPortalApi:
                         parsed = _parse_statistics_response(stats_resp)
                         if parsed is None:
                             continue
-                        unit, values = parsed
-                        latest = values[-1]
-                        latest_value = latest.get("Value") if isinstance(latest, dict) else None
-                        if latest_value is None:
-                            continue
+                        unit, latest_value = parsed
 
                         self._log_request_success(request)
                         self.statistics_groups.setdefault(device_id, set()).add(group_id)
