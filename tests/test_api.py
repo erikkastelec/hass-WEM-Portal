@@ -198,7 +198,7 @@ async def test_make_api_call_reauth_on_expired_session(
     mock_login.assert_called_once()
 
 
-@pytest.mark.parametrize("status_code", [200, 400, 403, 500])
+@pytest.mark.parametrize("status_code", [200, 400, 401, 403, 500])
 async def test_make_api_call_maintenance(
     api: WemPortalApi, aioclient_mock: AiohttpClientMocker, status_code: int
 ) -> None:
@@ -211,6 +211,7 @@ async def test_make_api_call_maintenance(
     ):
         await api.make_api_call(URL, data={"DeviceID": 1})
 
+    assert aioclient_mock.call_count == 1
     assert api.valid_login is True
     mock_login.assert_not_called()
 
@@ -330,6 +331,31 @@ async def test_get_data_refresh_maintenance(api: WemPortalApi) -> None:
 
     assert mock_call.call_count == 2
     mock_circuit_times.assert_not_called()
+    mock_statistics.assert_not_called()
+    assert api.valid_login is True
+    assert api.last_circuit_times_fetch == 0.0
+
+
+async def test_get_data_circuit_times_maintenance(api: WemPortalApi) -> None:
+    """Test maintenance in get_circuit_times propagates and restores timestamp."""
+    api.data = {"1234": {}}
+    api.modules = {"1234": {}}
+    api.last_circuit_times_fetch = 0.0
+
+    with (
+        patch.object(
+            api, "make_api_call", return_value={"ConnectionStatus": 0, "Modules": []}
+        ),
+        patch.object(
+            api,
+            "get_circuit_times",
+            side_effect=MaintenanceError("WEM Portal is under maintenance"),
+        ),
+        patch.object(api, "get_statistics") as mock_statistics,
+        pytest.raises(MaintenanceError),
+    ):
+        await api.get_data()
+
     mock_statistics.assert_not_called()
     assert api.valid_login is True
     assert api.last_circuit_times_fetch == 0.0

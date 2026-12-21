@@ -111,7 +111,7 @@ def _response_details(body):
 
 def _raise_for_maintenance(response_status, response_message):
     """Raise MaintenanceError if the internal status says the portal is down for maintenance."""
-    if response_status in MAINTENANCE_STATUSES:
+    if isinstance(response_status, int) and response_status in MAINTENANCE_STATUSES:
         detail = str(response_message).strip() if response_message is not None else ""
         suffix = f": {detail}" if detail else ""
         raise MaintenanceError(f"WEM Portal is under maintenance{suffix}")
@@ -502,82 +502,84 @@ class WemPortalApi:
         prev_circuit_times_fetch = self.last_circuit_times_fetch
         if fetch_circuit_times:
             self.last_circuit_times_fetch = now
-        for device_id in target_devices:
-            try:
-                status_response = await self.make_api_call(
-                    API_DEVICE_STATUS_READ_URL,
-                    data={"DeviceID": int(device_id)},
-                )
-                conn_status = CONNECTION_STATUSES.get(status_response.get("ConnectionStatus", -1), "unknown")
-                errors = status_response.get("Errors", [])
-                error_msg = ", ".join(str(e) for e in errors) if errors else "None"
+        try:
+            for device_id in target_devices:
+                try:
+                    status_response = await self.make_api_call(
+                        API_DEVICE_STATUS_READ_URL,
+                        data={"DeviceID": int(device_id)},
+                    )
+                    conn_status = CONNECTION_STATUSES.get(status_response.get("ConnectionStatus", -1), "unknown")
+                    errors = status_response.get("Errors", [])
+                    error_msg = ", ".join(str(e) for e in errors) if errors else "None"
 
-                self.data[device_id][f"{device_id}-ConnectionStatus"] = _virtual_sensor(
-                    "Connection Status", "ConnectionStatus", conn_status, "mdi:network"
-                )
-                self.data[device_id][f"{device_id}-HasErrors"] = _virtual_sensor(
-                    "Has Errors", "HasErrors", "Yes" if errors else "No", "mdi:alert"
-                )
-                self.data[device_id][f"{device_id}-ErrorMessages"] = _virtual_sensor(
-                    "Error Messages", "ErrorMessages", error_msg[:255], "mdi:message-alert"
-                )
+                    self.data[device_id][f"{device_id}-ConnectionStatus"] = _virtual_sensor(
+                        "Connection Status", "ConnectionStatus", conn_status, "mdi:network"
+                    )
+                    self.data[device_id][f"{device_id}-HasErrors"] = _virtual_sensor(
+                        "Has Errors", "HasErrors", "Yes" if errors else "No", "mdi:alert"
+                    )
+                    self.data[device_id][f"{device_id}-ErrorMessages"] = _virtual_sensor(
+                        "Error Messages", "ErrorMessages", error_msg[:255], "mdi:message-alert"
+                    )
 
-                self._log_request_success(f"device status (device {device_id})")
+                    self._log_request_success(f"device status (device {device_id})")
 
-                if conn_status != "online":
-                    _LOGGER.warning("Device %s is %s. Skipping data polling.", device_id, conn_status)
-                    continue
+                    if conn_status != "online":
+                        _LOGGER.warning("Device %s is %s. Skipping data polling.", device_id, conn_status)
+                        continue
 
-            except MaintenanceError:
-                self.last_circuit_times_fetch = prev_circuit_times_fetch
-                raise
-            except Exception as exc:
-                self._log_request_failure(f"device status (device {device_id})", exc)
+                except MaintenanceError:
+                    raise
+                except Exception as exc:
+                    self._log_request_failure(f"device status (device {device_id})", exc)
 
-            data = {
-                "DeviceID": int(device_id),
-                "Modules": [
-                    {
-                        "ModuleIndex": module["Index"],
-                        "ModuleType": module["Type"],
-                        "Parameters": [{"ParameterID": parameter} for parameter in module["parameters"]],
-                    }
-                    for module in self.modules[device_id].values()
-                    if module.get("parameters")
-                ],
-            }
+                data = {
+                    "DeviceID": int(device_id),
+                    "Modules": [
+                        {
+                            "ModuleIndex": module["Index"],
+                            "ModuleType": module["Type"],
+                            "Parameters": [{"ParameterID": parameter} for parameter in module["parameters"]],
+                        }
+                        for module in self.modules[device_id].values()
+                        if module.get("parameters")
+                    ],
+                }
 
-            try:
-                await self.make_api_call(
-                    API_REFRESH_URL,
-                    data=data,
-                )
-                await asyncio.sleep(5)
-                values = await self.make_api_call(
-                    API_DATA_ACCESS_READ_URL,
-                    data=data,
-                )
-                WemPortalDataMapper.process_api_values(
-                    device_id=device_id,
-                    values_json=values,
-                    modules_dict=self.modules,
-                    language=self.language,
-                    scraping_mapper=self.scraping_mapper,
-                    mode=self.mode,
-                    api_data=self.data,
-                )
-                self._log_request_success(f"parameter data (device {device_id})")
-            except MaintenanceError:
-                self.last_circuit_times_fetch = prev_circuit_times_fetch
-                raise
-            except Exception as exc:
-                self._log_request_failure(f"parameter data (device {device_id})", exc)
-                # Errors are swallowed here, so recover a possibly broken session by
-                # logging in again next cycle
-                self.valid_login = False
+                try:
+                    await self.make_api_call(
+                        API_REFRESH_URL,
+                        data=data,
+                    )
+                    await asyncio.sleep(5)
+                    values = await self.make_api_call(
+                        API_DATA_ACCESS_READ_URL,
+                        data=data,
+                    )
+                    WemPortalDataMapper.process_api_values(
+                        device_id=device_id,
+                        values_json=values,
+                        modules_dict=self.modules,
+                        language=self.language,
+                        scraping_mapper=self.scraping_mapper,
+                        mode=self.mode,
+                        api_data=self.data,
+                    )
+                    self._log_request_success(f"parameter data (device {device_id})")
+                except MaintenanceError:
+                    raise
+                except Exception as exc:
+                    self._log_request_failure(f"parameter data (device {device_id})", exc)
+                    # Errors are swallowed here, so recover a possibly broken session by
+                    # logging in again next cycle
+                    self.valid_login = False
 
-            if fetch_circuit_times:
-                await self.get_circuit_times(device_id)
+                if fetch_circuit_times:
+                    await self.get_circuit_times(device_id)
+        except MaintenanceError:
+            self.last_circuit_times_fetch = prev_circuit_times_fetch
+            raise
 
         if include_slow:
             await self.get_statistics(enabled_devices)
@@ -690,7 +692,6 @@ class WemPortalApi:
                         )
 
                     except MaintenanceError:
-                        self.last_statistics_fetch = prev_statistics_fetch
                         raise
                     except Exception as exc:
                         if group_id in self.statistics_groups.get(device_id, set()):
