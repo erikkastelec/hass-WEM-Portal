@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import _LOGGER
 from .coordinator import WemPortalConfigEntry
 from .entity import WemPortalWritableEntity
-from .utils import fix_value_and_uom, uom_to_device_class
+from .utils import fix_value_and_uom, uom_to_number_device_class
 
 
 async def async_setup_entry(
@@ -69,7 +69,7 @@ class WemPortalNumber(WemPortalWritableEntity, NumberEntity):
     def __init__(
         self, coordinator, config_entry: WemPortalConfigEntry, device_id, _unique_id, entity_data
     ) -> None:
-        """Initialize the sensor."""
+        """Initialize the number."""
         super().__init__(coordinator, config_entry, device_id, _unique_id, entity_data)
 
         val, uom = fix_value_and_uom(entity_data["value"], entity_data["unit"])
@@ -126,5 +126,5 @@ class WemPortalNumber(WemPortalWritableEntity, NumberEntity):
     @property
     @override
     def device_class(self):
-        """Return the device class of the sensor."""
-        return uom_to_device_class(self._attr_native_unit_of_measurement)
+        """Return the device class of the number."""
+        return uom_to_number_device_class(self._attr_native_unit_of_measurement)

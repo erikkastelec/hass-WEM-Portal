@@ -2,6 +2,7 @@
 
 import time
 
+from homeassistant.components.number import NumberDeviceClass
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import (
     UnitOfEnergy,
@@ -94,6 +95,23 @@ def uom_to_device_class(uom):
         UnitOfTime.HOURS:                           SensorDeviceClass.DURATION,
         UnitOfFrequency.HERTZ:                      SensorDeviceClass.FREQUENCY,
         UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR: SensorDeviceClass.VOLUME_FLOW_RATE,
+    }.get(uom, None) # return None if no device class is available
+
+def uom_to_number_device_class(uom) -> NumberDeviceClass | None:
+    """Return the NumberDeviceClass of this unit of measurement, if any."""
+
+    # see: <https://developers.home-assistant.io/docs/core/entity/number/#available-device-classes>
+    return {
+        # "%" is intentionally omitted; see uom_to_device_class for details.
+        UnitOfTemperature.CELSIUS:                  NumberDeviceClass.TEMPERATURE,
+        UnitOfTemperature.KELVIN:                   NumberDeviceClass.TEMPERATURE,
+        UnitOfEnergy.KILO_WATT_HOUR:                NumberDeviceClass.ENERGY,
+        UnitOfEnergy.WATT_HOUR:                     NumberDeviceClass.ENERGY,
+        UnitOfPower.KILO_WATT:                      NumberDeviceClass.POWER,
+        UnitOfPower.WATT:                           NumberDeviceClass.POWER,
+        UnitOfTime.HOURS:                           NumberDeviceClass.DURATION,
+        UnitOfFrequency.HERTZ:                      NumberDeviceClass.FREQUENCY,
+        UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR: NumberDeviceClass.VOLUME_FLOW_RATE,
     }.get(uom, None) # return None if no device class is available
 
 def uom_to_state_class(uom):

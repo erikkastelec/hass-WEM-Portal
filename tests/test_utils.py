@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 import pytest
+from homeassistant.components.number import NumberDeviceClass
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import (
     UnitOfEnergy,
@@ -19,6 +20,7 @@ from custom_components.wemportal.utils import (
     freshness,
     is_fresh,
     uom_to_device_class,
+    uom_to_number_device_class,
     uom_to_state_class,
 )
 
@@ -42,6 +44,33 @@ def test_uom_to_device_class(
 ) -> None:
     """Test mapping units of measurement to sensor device classes."""
     assert uom_to_device_class(uom) == expected
+
+
+@pytest.mark.parametrize(
+    ("uom", "expected"),
+    [
+        ("%", None),
+        (UnitOfTemperature.CELSIUS, NumberDeviceClass.TEMPERATURE),
+        (UnitOfTemperature.KELVIN, NumberDeviceClass.TEMPERATURE),
+        (UnitOfEnergy.KILO_WATT_HOUR, NumberDeviceClass.ENERGY),
+        (UnitOfEnergy.WATT_HOUR, NumberDeviceClass.ENERGY),
+        (UnitOfPower.KILO_WATT, NumberDeviceClass.POWER),
+        (UnitOfPower.WATT, NumberDeviceClass.POWER),
+        (UnitOfTime.HOURS, NumberDeviceClass.DURATION),
+        (UnitOfFrequency.HERTZ, NumberDeviceClass.FREQUENCY),
+        (UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR, NumberDeviceClass.VOLUME_FLOW_RATE),
+        (None, None),
+        ("unknown", None),
+    ],
+)
+def test_uom_to_number_device_class(
+    uom: str | None, expected: NumberDeviceClass | None
+) -> None:
+    """Test mapping units of measurement to number device classes."""
+    result = uom_to_number_device_class(uom)
+    assert result == expected
+    if expected is not None:
+        assert isinstance(result, NumberDeviceClass)
 
 
 @pytest.mark.parametrize(
