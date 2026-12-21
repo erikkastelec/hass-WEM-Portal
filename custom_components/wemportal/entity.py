@@ -1,11 +1,14 @@
 """Base entities for the wemportal component."""
 
+from typing import override
+
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import get_wemportal_unique_id
 from .const import DOMAIN
 from .coordinator import WemPortalConfigEntry, WemPortalDataUpdateCoordinator
+from .utils import is_fresh
 
 
 class WemPortalEntity(CoordinatorEntity[WemPortalDataUpdateCoordinator]):
@@ -40,6 +43,15 @@ class WemPortalEntity(CoordinatorEntity[WemPortalDataUpdateCoordinator]):
             model="WEM Portal",
             sw_version=coordinator.api.api_version,
         )
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Return whether the value was refreshed recently enough to show it."""
+        if not super().available:
+            return False
+        entry = (self.coordinator.data or {}).get(self._device_id, {}).get(self._data_key)
+        return not isinstance(entry, dict) or is_fresh(entry)
 
 
 class WemPortalWritableEntity(WemPortalEntity):

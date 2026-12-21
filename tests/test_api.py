@@ -1,6 +1,8 @@
 """Test the WemPortal API."""
 import asyncio
+import copy
 import logging
+import time
 from collections.abc import AsyncGenerator, Generator
 from unittest.mock import patch
 
@@ -13,6 +15,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 from custom_components.wemportal.const import (
     API_EVENT_TYPE_READ_URL,
     API_LOGIN_URL,
+    SLOW_STALE_AFTER,
     SLOW_UPDATE_INTERVAL,
 )
 from custom_components.wemportal.exceptions import (
@@ -23,6 +26,7 @@ from custom_components.wemportal.exceptions import (
     WemPortalError,
 )
 from custom_components.wemportal.scraper import WemPortalScraper
+from custom_components.wemportal.utils import STALE_AFTER, UPDATED_AT, is_fresh
 from custom_components.wemportal.wemportalapi import WemPortalApi
 
 URL = "https://www.wemportal.com/app/CircuitTimes/Read"
@@ -572,6 +576,8 @@ async def test_get_circuit_times(api: WemPortalApi) -> None:
     assert sensor["PossibleValues"] == [1]
     assert sensor["DataType"] == 6
     assert sensor["platform"] == "sensor"
+    assert sensor[STALE_AFTER] == SLOW_STALE_AFTER
+    assert is_fresh(sensor)
 
 
 async def test_get_statistics(api: WemPortalApi) -> None:
@@ -584,7 +590,10 @@ async def test_get_statistics(api: WemPortalApi) -> None:
     with patch.object(api, "make_api_call", side_effect=[refresh, stats]):
         await api.get_statistics()
 
-    assert api.data["1234"]["1234-Energy_1"] == {
+    sensor = api.data["1234"]["1234-Energy_1"]
+    assert sensor.pop(STALE_AFTER) == SLOW_STALE_AFTER
+    assert sensor.pop(UPDATED_AT) <= time.monotonic()
+    assert sensor == {
         "friendlyName": "Heating Energy Yield",
         "ParameterID": "Energy_1",
         "unit": "kWh",
@@ -616,6 +625,8 @@ async def test_fetch_data_web_mode(session: ClientSession) -> None:
     assert list(data) == ["0000"]
     assert list(data["0000"]) == ["system-temp"]
     assert data["0000"]["system-temp"]["value"] == 12.5
+    assert data["0000"]["system-temp"][STALE_AFTER] == api.web_stale_after
+    assert is_fresh(data["0000"]["system-temp"])
 
 
 DEVICES = {
@@ -707,3 +718,201 @@ async def test_get_data_without_slow_data(api: WemPortalApi) -> None:
     mock_statistics.assert_not_called()
     # Not fetching them now must not postpone the next fetch
     assert api.last_circuit_times_fetch == 0.0
+
+
+MODULES = {
+    "1234": {
+        (1, 2): {
+            "Index": 1,
+            "Type": 2,
+            "Name": "HZK",
+            "parameters": {"Vorlauf": {"ParameterID": "Vorlauf", "DataType": 0}},
+        }
+    }
+}
+STATUS_ONLINE = {"ConnectionStatus": 0}
+STATUS_BUSY = {"ConnectionStatus": 8}
+VALUES = {
+    "Modules": [
+        {
+            "ModuleIndex": 1,
+            "ModuleType": 2,
+            "Values": [{"ParameterID": "Vorlauf", "NumericValue": 23.0, "Unit": "°C"}],
+        }
+    ]
+}
+VALUE_KEY = "HZK-Vorlauf"
+
+
+def _stamped(updated_at: float, stale_after: int = 900, **values) -> dict:
+    """Return the data of a value that was refreshed at the given time."""
+    return {"value": 20.0, **values, UPDATED_AT: updated_at, STALE_AFTER: stale_after}
+
+
+@pytest.mark.parametrize(
+    ("config", "api_stale_after", "web_stale_after"),
+    [
+        pytest.param({}, 900, 5400, id="default"),
+        pytest.param({"api_scan_interval": 240, "scan_interval": 900}, 900, 2700, id="short"),
+        pytest.param({"api_scan_interval": 600, "scan_interval": 3600}, 1800, 10800, id="long"),
+    ],
+)
+def test_stale_after_follows_scan_intervals(
+    session: ClientSession, config: dict, api_stale_after: int, web_stale_after: int
+) -> None:
+    """Test values go stale after three of their configured scan intervals, at least 15 min."""
+    api = WemPortalApi("test", "test", session, config=config)
+
+    assert api.api_stale_after == api_stale_after
+    assert api.web_stale_after == web_stale_after
+
+
+async def test_get_data_stamps_fresh_values(api: WemPortalApi) -> None:
+    """Test values that were read, and the device status, are stamped as fresh."""
+    api.data = {"1234": {}}
+    api.modules = copy.deepcopy(MODULES)
+    before = time.monotonic()
+
+    with patch.object(
+        api, "make_api_call", side_effect=[STATUS_ONLINE, None, VALUES]
+    ):
+        await api.get_data(include_slow=False)
+
+    for key in (VALUE_KEY, "1234-ConnectionStatus", "1234-HasErrors"):
+        entry = api.data["1234"][key]
+        assert entry[UPDATED_AT] >= before
+        assert entry[STALE_AFTER] == api.api_stale_after
+    assert api.data["1234"][VALUE_KEY]["value"] == 23.0
+
+
+async def test_get_data_busy_device_values_age(api: WemPortalApi) -> None:
+    """Test the values of a busy device aren't refreshed, while its status is."""
+    old = _stamped(time.monotonic() - 60)
+    api.data = {"1234": {VALUE_KEY: dict(old)}}
+    api.modules = copy.deepcopy(MODULES)
+
+    with patch.object(api, "make_api_call", side_effect=[STATUS_BUSY]):
+        await api.get_data(include_slow=False)
+
+    assert api.data["1234"][VALUE_KEY] == old
+    assert not is_fresh(api.data["1234"][VALUE_KEY], now=old[UPDATED_AT] + old[STALE_AFTER] + 1)
+    status = api.data["1234"]["1234-ConnectionStatus"]
+    assert status["value"] == "busy"
+    assert is_fresh(status)
+
+
+async def test_get_data_busy_device_logged_once(
+    api: WemPortalApi, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test a busy device is warned about once, and its recovery is logged."""
+    api.data = {"1234": {}}
+    api.modules = copy.deepcopy(MODULES)
+
+    with (
+        caplog.at_level(logging.INFO, logger="custom_components.wemportal"),
+        patch.object(
+            api,
+            "make_api_call",
+            side_effect=[STATUS_BUSY, STATUS_BUSY, STATUS_BUSY, STATUS_ONLINE, None, VALUES],
+        ),
+    ):
+        for _ in range(4):
+            await api.get_data(include_slow=False)
+
+    assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
+        ("WARNING", "Device 1234 is busy. Skipping data polling until it is online again."),
+        ("INFO", "Device 1234 is online again"),
+    ]
+
+
+async def test_get_data_read_failure_keeps_stamp(api: WemPortalApi) -> None:
+    """Test values whose read failed keep the time they were last refreshed."""
+    old = _stamped(time.monotonic() - 60)
+    api.data = {"1234": {VALUE_KEY: dict(old)}}
+    api.modules = copy.deepcopy(MODULES)
+
+    with patch.object(
+        api,
+        "make_api_call",
+        side_effect=[STATUS_ONLINE, None, WemPortalError("Timeout")],
+    ):
+        await api.get_data(include_slow=False)
+
+    assert api.data["1234"][VALUE_KEY] == old
+
+
+async def test_get_data_one_device_busy(api: WemPortalApi) -> None:
+    """Test a busy device doesn't keep the values of another device from refreshing."""
+    old = _stamped(time.monotonic() - 60)
+    api.data = {"1234": {VALUE_KEY: dict(old)}, "5678": {VALUE_KEY: dict(old)}}
+    api.modules = {**copy.deepcopy(MODULES), "5678": copy.deepcopy(MODULES["1234"])}
+
+    with patch.object(
+        api,
+        "make_api_call",
+        side_effect=[STATUS_BUSY, STATUS_ONLINE, None, VALUES],
+    ):
+        await api.get_data(include_slow=False)
+
+    assert api.data["1234"][VALUE_KEY] == old
+    assert api.data["5678"][VALUE_KEY][UPDATED_AT] > old[UPDATED_AT]
+
+
+SCRAPED = {"friendlyName": "Vorlauftemperatur", "value": 25.0, "unit": "°C", "platform": "sensor"}
+
+
+@pytest.mark.parametrize(
+    ("status", "refreshed"),
+    [
+        pytest.param(None, True, id="unknown"),
+        pytest.param("online", True, id="online"),
+        pytest.param("offline", False, id="offline"),
+        pytest.param("busy", False, id="busy"),
+    ],
+)
+async def test_scrape_refreshes_only_online_device(
+    session: ClientSession, status: str | None, refreshed: bool
+) -> None:
+    """Test in both mode scraped values only count as fresh while the device is online."""
+    api = WemPortalApi("test", "test", session, config={"mode": "both", "scan_interval": 900})
+    old = _stamped(time.monotonic() - 60, stale_after=api.web_stale_after)
+    api.data = {"1234": {"scraped": dict(old)}}
+    if status is not None:
+        api.data["1234"]["1234-ConnectionStatus"] = {"value": status}
+
+    with patch.object(WemPortalScraper, "scrape", return_value={"scraped": dict(SCRAPED)}):
+        await api._scrape()
+
+    entry = api.data["1234"]["scraped"]
+    assert entry["value"] == 25.0
+    assert entry[STALE_AFTER] == api.web_stale_after
+    assert (entry[UPDATED_AT] > old[UPDATED_AT]) is refreshed
+
+
+async def test_scrape_new_value_of_offline_device(session: ClientSession) -> None:
+    """Test a value first scraped while the device is offline isn't shown as fresh."""
+    api = WemPortalApi("test", "test", session, config={"mode": "both"})
+    api.data = {"1234": {"1234-ConnectionStatus": {"value": "offline"}}}
+
+    with patch.object(WemPortalScraper, "scrape", return_value={"scraped": dict(SCRAPED)}):
+        await api._scrape()
+
+    assert not is_fresh(api.data["1234"]["scraped"])
+
+
+async def test_fetch_data_both_mode_scraper_failure(session: ClientSession) -> None:
+    """Test scraped values age while the scraper fails, as the API values stay fresh."""
+    api = WemPortalApi("test", "test", session, config={"mode": "both"})
+    old = _stamped(time.monotonic() - 60, stale_after=api.web_stale_after)
+    api.data = {"1234": {"scraped": dict(old)}}
+    api.modules = copy.deepcopy(MODULES)
+    api.valid_login = True
+
+    with (
+        patch.object(WemPortalScraper, "scrape", side_effect=TimeoutError),
+        patch.object(api, "make_api_call", side_effect=[STATUS_ONLINE, None, VALUES]),
+    ):
+        await api.fetch_data(include_slow=False)
+
+    assert api.data["1234"]["scraped"] == old
+    assert api.data["1234"][VALUE_KEY][UPDATED_AT] > old[UPDATED_AT]

@@ -1,4 +1,6 @@
 """Test the wemportal coordinator."""
+import copy
+import time
 from datetime import timedelta
 from unittest.mock import MagicMock, call, patch
 
@@ -23,9 +25,11 @@ from custom_components.wemportal.exceptions import (
     MaintenanceError,
     WemPortalError,
 )
+from custom_components.wemportal.utils import STALE_AFTER, UPDATED_AT
 
 DEVICE_ID = "1234"
 SENSOR_KEY = "Wärmeerzeuger-Temperatur"
+STATUS_KEY = f"{DEVICE_ID}-ConnectionStatus"
 UPDATE_INTERVAL = timedelta(seconds=DEFAULT_CONF_SCAN_INTERVAL_API_VALUE)
 
 
@@ -223,3 +227,41 @@ async def test_update_interval_per_mode(
 
     await _tick(hass, freezer, timedelta(seconds=4))
     assert mock_wemportal_api.fetch_data.call_count == 3
+
+
+async def test_stale_values_unavailable(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test values that weren't refreshed in time are unavailable, unlike the device status."""
+    data = load_json_object_fixture("api_data.json")
+    stale = {UPDATED_AT: time.monotonic() - 1000, STALE_AFTER: 900}
+    data[DEVICE_ID][SENSOR_KEY].update(stale)
+    data[DEVICE_ID][STATUS_KEY] = {
+        "friendlyName": "Connection Status",
+        "ParameterID": "ConnectionStatus",
+        "unit": None,
+        "value": "busy",
+        "icon": "mdi:network",
+        "platform": "sensor",
+        UPDATED_AT: time.monotonic(),
+        STALE_AFTER: 900,
+    }
+    mock_wemportal_api.fetch_data.return_value = data
+
+    entity_id = await _setup(hass, mock_config_entry)
+    status_entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{STATUS_KEY}"
+    )
+
+    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+    assert hass.states.get(status_entity_id).state == "busy"
+
+    data = copy.deepcopy(data)
+    data[DEVICE_ID][SENSOR_KEY][UPDATED_AT] = time.monotonic()
+    mock_wemportal_api.fetch_data.return_value = data
+    await _tick(hass, freezer, timedelta(seconds=1))
+
+    assert hass.states.get(entity_id).state == "21.5"

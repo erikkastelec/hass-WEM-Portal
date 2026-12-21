@@ -26,6 +26,11 @@ PLATFORMS = ["number", "select", "sensor", "switch"]
 REFRESH_WAIT_TIME: Final = 360
 # Schedules and statistics rarely change, so they are fetched less often than values
 SLOW_UPDATE_INTERVAL: Final = 3600
+# A value that wasn't refreshed for this many of its update intervals is shown as unavailable
+STALE_AFTER_INTERVALS: Final = 3
+# Lower limit, so a short scan interval doesn't make values unavailable after one failed poll
+MIN_STALE_AFTER: Final = 900
+SLOW_STALE_AFTER: Final = STALE_AFTER_INTERVALS * SLOW_UPDATE_INTERVAL
 STORAGE_VERSION: Final = 1
 # Statistics belong to one of the device modules, not to the WEM modules
 STATISTICS_MODULE_TYPE: Final = 9
