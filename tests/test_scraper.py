@@ -9,7 +9,7 @@ from pytest_homeassistant_custom_component.common import load_fixture
 
 from custom_components.wemportal.const import WEB_LOGIN_URL, WEB_MAIN_URL
 from custom_components.wemportal.exceptions import AuthError, WemPortalError
-from custom_components.wemportal.scraper import WemPortalScraper
+from custom_components.wemportal.scraper import WemPortalScraper, _parse_value
 
 LOGIN_PAGE = (
     "<html><body><form>"
@@ -149,3 +149,48 @@ def test_parse_expert_page(
 ) -> None:
     """Test values and units are parsed from the expert page."""
     assert parsed_values[friendly_name] == (value, unit)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("heizkreis-mischventil", id="de"),
+        pytest.param("heating_circuit-mixing_valve", id="en"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        pytest.param("0 %", (0.0, "%"), id="zero_with_space"),
+        pytest.param("9 %", (9.0, "%"), id="single_digit_with_space"),
+        pytest.param("11%", (11.0, "%"), id="compact_int"),
+        pytest.param("12,5%", (12.5, "%"), id="compact_decimal"),
+        pytest.param("0", (0.0, "%"), id="zero_no_unit"),
+        pytest.param("--", (None, "%"), id="double_dash"),
+        pytest.param("---", (None, "%"), id="triple_dash"),
+        pytest.param("---%", (None, "%"), id="compact_dash_percent"),
+        pytest.param("", (None, "%"), id="empty"),
+        pytest.param("STOP", ("STOP", None), id="stop"),
+        pytest.param("OFFEN", ("OFFEN", None), id="offen"),
+        pytest.param("foo%", ("foo%", None), id="text_with_percent"),
+    ],
+)
+def test_parse_value_mixing_valve(
+    name: str, raw_value: str, expected: tuple[float | str | None, str | None]
+) -> None:
+    """Test mixing valve values, placeholders, and compact percentages."""
+    assert _parse_value(raw_value, name) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        pytest.param("100%", (100.0, "%"), id="compact_percent"),
+        pytest.param("%", (None, "%"), id="percent_only"),
+    ],
+)
+def test_parse_value_compact_percentage(
+    raw_value: str, expected: tuple[float | str | None, str | None]
+) -> None:
+    """Test compact percentage parsing on non-mixing-valve names."""
+    assert _parse_value(raw_value, "system-leistung") == expected

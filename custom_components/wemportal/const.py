@@ -58,4 +58,11 @@ MISSING_DATA_STRINGS: Final = ["--", "label ist null", "label ist null "]
 BOOLEAN_OFF_STRINGS: Final = ["off", "aus"]
 BOOLEAN_ON_STRINGS: Final = ["ein"]
 TEMPERATURE_KEYWORDS: Final = ["temperatur", "temperature", "temp"]
-PERCENTAGE_KEYWORDS: Final = ["leistungsanforderung", "drehzahl", "power_requirement", "speed"]
+PERCENTAGE_KEYWORDS: Final = [
+    "leistungsanforderung",
+    "drehzahl",
+    "power_requirement",
+    "speed",
+    "mischventil",
+    "mixing_valve",
+]

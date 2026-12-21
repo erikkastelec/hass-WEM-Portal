@@ -23,6 +23,8 @@ _LOGGER = logging.getLogger(__name__)
 def _parse_value(raw_value: str, name: str) -> tuple[float | str | None, str | None]:
     """Split a value cell like "12,5 °C" into its value and unit."""
     number, _, unit = raw_value.partition(" ")
+    if not unit and number.endswith("%"):
+        number, unit = number[:-1], "%"
     lowered = raw_value.lower()
     if lowered in BOOLEAN_OFF_STRINGS:
         value, unit = 0.0, None
