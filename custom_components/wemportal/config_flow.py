@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any, override
+from typing import Any, Final, override
 
 import homeassistant.helpers.config_validation as config_validation
 import voluptuous as vol
@@ -33,11 +33,13 @@ from .wemportalapi import WemPortalApi
 
 _LOGGER = logging.getLogger(__name__)
 
+AVAILABLE_LANGUAGES: Final = ["en", "de"]
+
 DATA_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_USERNAME): str,
         vol.Required(CONF_PASSWORD): str,
-        vol.Required(CONF_LANGUAGE, default=DEFAULT_CONF_LANGUAGE_VALUE): vol.In(["en", "de"]),
+        vol.Required(CONF_LANGUAGE, default=DEFAULT_CONF_LANGUAGE_VALUE): vol.In(AVAILABLE_LANGUAGES),
         vol.Optional(CONF_MODE, default=DEFAULT_MODE): vol.In(AVAILABLE_MODES),
     }
 )
@@ -170,6 +172,11 @@ class WemportalOptionsFlow(OptionsFlow):
         """Manage the options."""
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
+        current_language = self.config_entry.options.get(
+            CONF_LANGUAGE, DEFAULT_CONF_LANGUAGE_VALUE
+        )
+        if current_language not in AVAILABLE_LANGUAGES:
+            current_language = DEFAULT_CONF_LANGUAGE_VALUE
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -186,8 +193,8 @@ class WemportalOptionsFlow(OptionsFlow):
                     ): config_validation.positive_int,
                     vol.Optional(
                         CONF_LANGUAGE,
-                        default=self.config_entry.options.get(CONF_LANGUAGE, "en"),
-                    ): config_validation.string,
+                        default=current_language,
+                    ): vol.In(AVAILABLE_LANGUAGES),
                     
                     vol.Optional(
                         CONF_MODE, default=self.config_entry.options.get(CONF_MODE, DEFAULT_MODE)
