@@ -2,6 +2,7 @@
 Number platform for wemportal component
 """
 
+import math
 from typing import override
 
 from homeassistant.components.number import NumberEntity
@@ -28,31 +29,48 @@ async def async_setup_entry(
 class WemPortalNumber(WemPortalWritableEntity, NumberEntity):
     """Representation of a WEM Portal number."""
 
-    def _validated_native_value(self, val, uom):
-        """Return a Home Assistant-safe native value."""
-        effective_uom = uom
-        if effective_uom in (None, ""):
-            effective_uom = getattr(self, "_attr_native_unit_of_measurement", None)
-        is_numeric_sensor = effective_uom not in (None, "")
-
+    def _validated_native_value(self, val, uom=None) -> float | None:
+        """Return a Home Assistant-safe finite float native value."""
         if val is None:
-            _LOGGER.warning('Invalid number value for "%s": %r -> set to None', self._attr_name, val)
+            return None
+
+        if isinstance(val, bool):
+            _LOGGER.warning(
+                'Invalid number value for "%s": %r -> set to None',
+                self._attr_name,
+                val,
+            )
             return None
 
         if isinstance(val, str):
-            val = val.strip()
+            val = val.strip().replace(",", ".")
             if val == "":
-                _LOGGER.warning('Invalid number value for "%s": %r -> set to None', self._attr_name, val)
+                _LOGGER.warning(
+                    'Invalid number value for "%s": %r -> set to None',
+                    self._attr_name,
+                    val,
+                )
                 return None
 
-        if is_numeric_sensor:
-            try:
-                float(val)
-            except (TypeError, ValueError):
-                _LOGGER.warning('Invalid numeric number value for "%s": %r -> set to None', self._attr_name, val)
-                return None
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            _LOGGER.warning(
+                'Invalid numeric number value for "%s": %r -> set to None',
+                self._attr_name,
+                val,
+            )
+            return None
 
-        return val
+        if not math.isfinite(num):
+            _LOGGER.warning(
+                'Non-finite number value for "%s": %r -> set to None',
+                self._attr_name,
+                val,
+            )
+            return None
+
+        return num
 
     def __init__(
         self, coordinator, config_entry: WemPortalConfigEntry, device_id, _unique_id, entity_data
@@ -104,9 +122,9 @@ class WemPortalNumber(WemPortalWritableEntity, NumberEntity):
                 self._attr_native_unit_of_measurement
             )
 
-        except KeyError:
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             self._attr_native_value = None
-            _LOGGER.warning("Can't find %s", self._attr_unique_id)
+            _LOGGER.warning("Can't find %s (%s)", self._attr_unique_id, exc)
             _LOGGER.debug("Sensor data %s", self.coordinator.data)
 
         self.async_write_ha_state()

@@ -2,9 +2,10 @@
 Sensor platform for wemportal component
 """
 
+import math
 from typing import override
 
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -32,28 +33,65 @@ class WemPortalSensor(WemPortalEntity, SensorEntity):
     def _validated_native_value(self, val, uom):
         """Return a Home Assistant-safe native value."""
         effective_uom = uom
-        if effective_uom in (None, ""):
+        if effective_uom is None:
             effective_uom = getattr(self, "_attr_native_unit_of_measurement", None)
-        is_numeric_sensor = effective_uom not in (None, "")
+        non_numeric_device_classes = {
+            None,
+            SensorDeviceClass.ENUM,
+            SensorDeviceClass.DATE,
+            SensorDeviceClass.TIMESTAMP,
+        }
+        is_numeric_sensor = (
+            (effective_uom is not None)
+            or (self.state_class is not None)
+            or (self.device_class not in non_numeric_device_classes)
+        )
 
         # None means the WEM Portal has no value right now, which isn't an error
         if val is None:
             return None
 
+        if isinstance(val, bool):
+            if is_numeric_sensor:
+                _LOGGER.warning(
+                    'Invalid numeric sensor value for "%s": %r -> set to None',
+                    self._attr_name,
+                    val,
+                )
+                return None
+            return val
+
         if isinstance(val, str):
             val = val.strip()
             if val == "":
-                _LOGGER.warning('Invalid sensor value for "%s": %r -> set to None', self._attr_name, val)
+                _LOGGER.warning(
+                    'Invalid sensor value for "%s": %r -> set to None',
+                    self._attr_name,
+                    val,
+                )
                 return None
-            if val.startswith("{"):
+            if not is_numeric_sensor and val.startswith("{"):
                 return "Programmed"
 
         if is_numeric_sensor:
+            raw = val.replace(",", ".") if isinstance(val, str) else val
             try:
-                float(val)
+                num = float(raw)
             except (TypeError, ValueError):
-                _LOGGER.warning('Invalid numeric sensor value for "%s": %r -> set to None', self._attr_name, val)
+                _LOGGER.warning(
+                    'Invalid numeric sensor value for "%s": %r -> set to None',
+                    self._attr_name,
+                    val,
+                )
                 return None
+            if not math.isfinite(num):
+                _LOGGER.warning(
+                    'Non-finite numeric sensor value for "%s": %r -> set to None',
+                    self._attr_name,
+                    val,
+                )
+                return None
+            return num
 
         return val
 
@@ -66,10 +104,9 @@ class WemPortalSensor(WemPortalEntity, SensorEntity):
         val, uom = fix_value_and_uom(entity_data["value"], entity_data["unit"])
 
         self._attr_native_unit_of_measurement = uom
-        self._attr_native_value = self._validated_native_value(val, uom)
-
         self._attr_device_class = entity_data.get("device_class")
         self._attr_state_class = entity_data.get("state_class")
+        self._attr_native_value = self._validated_native_value(val, uom)
 
         _LOGGER.debug(
             'Init sensor: %s: "%s" [%s]',
@@ -100,9 +137,9 @@ class WemPortalSensor(WemPortalEntity, SensorEntity):
                 self._attr_native_unit_of_measurement
             )
 
-        except KeyError:
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             self._attr_native_value = None
-            _LOGGER.warning("Can't find %s", self._attr_unique_id)
+            _LOGGER.warning("Can't find %s (%s)", self._attr_unique_id, exc)
             _LOGGER.debug("Sensor data %s", self.coordinator.data)
 
         self.async_write_ha_state()
@@ -138,13 +175,16 @@ class WemPortalSensor(WemPortalEntity, SensorEntity):
         attr = {}
         try:
             entity_data = self.coordinator.data[self._device_id][self._data_key]
+            if not isinstance(entity_data, dict):
+                return attr
             if "CircuitTimesDay" in entity_data:
                 attr["CircuitTimesDay"] = entity_data["CircuitTimesDay"]
             if "PossibleValues" in entity_data:
                 attr["PossibleValues"] = entity_data["PossibleValues"]
-            if isinstance(entity_data.get("value"), str) and entity_data["value"].startswith("{"):
-                attr["Raw_JSON"] = entity_data["value"]
-        except KeyError:
+            raw_val = entity_data.get("value")
+            if isinstance(raw_val, str) and raw_val.strip().startswith("{"):
+                attr["Raw_JSON"] = raw_val
+        except (KeyError, TypeError, AttributeError):
             pass
             
         return attr

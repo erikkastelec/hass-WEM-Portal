@@ -2,6 +2,7 @@
 Select platform for wemportal component
 """
 
+import math
 from typing import override
 
 from homeassistant.components.select import SelectEntity
@@ -33,26 +34,87 @@ class WemPortalSelect(WemPortalWritableEntity, SelectEntity):
     ) -> None:
         """Initialize the select."""
         super().__init__(coordinator, config_entry, device_id, _unique_id, entity_data)
-        self._options = entity_data["options"]
-        self._options_names = entity_data["optionsNames"]
+        options = entity_data["options"]
+        options_names = entity_data["optionsNames"]
+        if (
+            not isinstance(options, list)
+            or not isinstance(options_names, list)
+            or len(options) != len(options_names)
+            or not all(isinstance(name, str) for name in options_names)
+        ):
+            raise ValueError(
+                f"Invalid options/optionsNames for select {self._attr_name}: "
+                f"options={options!r}, optionsNames={options_names!r}"
+            )
+        self._options = options
+        self._options_names = options_names
         self._attr_current_option = self._resolve_option(entity_data["value"])
         _LOGGER.debug('Init select: %s: "%s"', self._attr_name, self._attr_current_option)
 
     def _resolve_option(self, val) -> str | None:
         """Match a raw portal value to one of the select option names."""
-        if val in self._options_names:
+        if val is None:
+            return None
+
+        if isinstance(val, bool):
+            _LOGGER.warning(
+                "Value %s not found in options %s (names: %s) for select %s",
+                val,
+                self._options,
+                self._options_names,
+                self._attr_name,
+            )
+            return None
+
+        if isinstance(val, str) and val in self._options_names:
             return val
-        if val in self._options:
-            return self._options_names[self._options.index(val)]
-        try:
-            return self._options_names[self._options.index(int(val))]
-        except (ValueError, TypeError):
-            if val is not None and self._options_names:
-                best_match, score, _ = process.extractOne(
-                    str(val), self._options_names, processor=utils.default_process
+
+        for opt, name in zip(self._options, self._options_names):
+            if not isinstance(opt, bool) and opt == val:
+                return name
+
+        is_numeric = False
+        int_val = None
+        if isinstance(val, (int, float)):
+            is_numeric = True
+            if math.isfinite(val) and float(val).is_integer():
+                int_val = int(val)
+        elif isinstance(val, str):
+            try:
+                parsed = float(val.strip().replace(",", "."))
+            except ValueError:
+                pass
+            else:
+                is_numeric = True
+                if math.isfinite(parsed) and parsed.is_integer():
+                    int_val = int(parsed)
+
+        if int_val is not None:
+            for opt, name in zip(self._options, self._options_names):
+                if not isinstance(opt, bool) and opt == int_val:
+                    return name
+
+        if is_numeric:
+            _LOGGER.warning(
+                "Value %s not found in options %s (names: %s) for select %s",
+                val,
+                self._options,
+                self._options_names,
+                self._attr_name,
+            )
+            return None
+
+        if self._options_names:
+            processed = utils.default_process(str(val))
+            if processed:
+                match = process.extractOne(
+                    processed,
+                    self._options_names,
+                    processor=utils.default_process,
+                    score_cutoff=75,
                 )
-                if score >= 75:
-                    return best_match
+                if match is not None:
+                    return match[0]
 
         _LOGGER.warning(
             "Value %s not found in options %s (names: %s) for select %s",
@@ -86,9 +148,9 @@ class WemPortalSelect(WemPortalWritableEntity, SelectEntity):
         """Handle updated data from the coordinator."""
         try:
             val = self.coordinator.data[self._device_id][self._data_key]["value"]
-        except KeyError:
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             self._attr_current_option = None
-            _LOGGER.warning("Can't find %s", self._attr_unique_id)
+            _LOGGER.warning("Can't find %s (%s)", self._attr_unique_id, exc)
             _LOGGER.debug("Sensor data %s", self.coordinator.data)
         else:
             self._attr_current_option = self._resolve_option(val)

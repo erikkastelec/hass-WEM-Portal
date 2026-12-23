@@ -45,7 +45,14 @@ def async_setup_platform_entities(
                     entity = entity_cls(
                         coordinator, config_entry, device_id, unique_id, values
                     )
-                except (KeyError, TypeError, ValueError, IndexError) as exc:
+                except (
+                    KeyError,
+                    TypeError,
+                    ValueError,
+                    IndexError,
+                    AttributeError,
+                    OverflowError,
+                ) as exc:
                     _LOGGER.warning(
                         "Skipping malformed %s entity %s/%s: %s",
                         platform,

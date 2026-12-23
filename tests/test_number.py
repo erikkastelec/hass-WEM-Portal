@@ -4,8 +4,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.components.number import NumberDeviceClass
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import entity_platform, entity_registry as er
 from pytest_homeassistant.common import (
     MockConfigEntry,
     load_json_object_fixture,
@@ -180,3 +181,87 @@ async def test_number_dynamic_discovery_skips_failed_update(
     entity_id = ent_reg.async_get_entity_id("number", DOMAIN, unique_id)
     assert entity_id is not None
     assert hass.states.get(entity_id).state == "20.0"
+
+
+@pytest.mark.parametrize(
+    ("value", "unit", "expected_state", "expected_native"),
+    [
+        pytest.param("20.5", "°C", "20.5", 20.5, id="string_dot"),
+        pytest.param("20,5", "°C", "20.5", 20.5, id="string_comma"),
+        pytest.param("15", None, "15.0", 15.0, id="unitless_numeric_string"),
+        pytest.param("abc", None, STATE_UNKNOWN, None, id="unitless_non_numeric"),
+        pytest.param(float("nan"), "°C", STATE_UNKNOWN, None, id="nan"),
+        pytest.param("NaN", "°C", STATE_UNKNOWN, None, id="nan_string"),
+        pytest.param(float("inf"), "°C", STATE_UNKNOWN, None, id="inf"),
+        pytest.param("inf", "°C", STATE_UNKNOWN, None, id="inf_string"),
+        pytest.param(True, "°C", STATE_UNKNOWN, None, id="bool_true"),
+        pytest.param("", "°C", STATE_UNKNOWN, None, id="empty_string"),
+        pytest.param(None, "°C", STATE_UNKNOWN, None, id="none"),
+    ],
+)
+async def test_number_value_validation(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+    value,
+    unit: str | None,
+    expected_state: str,
+    expected_native: float | None,
+) -> None:
+    """Test WemPortalNumber validates and coerces values to finite float or None."""
+    data = load_json_object_fixture("api_data.json")
+    data[DEVICE_ID][NUMBER_KEY]["value"] = value
+    data[DEVICE_ID][NUMBER_KEY]["unit"] = unit
+    mock_wemportal_api.fetch_data.return_value = data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "number", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{NUMBER_KEY}"
+    )
+    assert entity_id is not None
+    assert hass.states.get(entity_id).state == expected_state
+
+    platforms = [
+        p for p in entity_platform.async_get_platforms(hass, DOMAIN) if p.domain == "number"
+    ]
+    assert len(platforms) == 1
+    entity = platforms[0].entities[entity_id]
+    assert entity.native_value == expected_native
+    if expected_native is not None:
+        assert isinstance(entity.native_value, float)
+
+
+async def test_number_malformed_coordinator_update(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test malformed coordinator data during update does not raise and clears state."""
+    data = load_json_object_fixture("api_data.json")
+    mock_wemportal_api.fetch_data.return_value = data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "number", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{NUMBER_KEY}"
+    )
+    assert hass.states.get(entity_id).state == "20.0"
+
+    coordinator = mock_config_entry.runtime_data.coordinator
+    coordinator.data = {DEVICE_ID: None}
+    with caplog.at_level(logging.WARNING):
+        coordinator.async_update_listeners()
+        await hass.async_block_till_done()
+
+    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+    platforms = [
+        p for p in entity_platform.async_get_platforms(hass, DOMAIN) if p.domain == "number"
+    ]
+    assert len(platforms) == 1
+    assert platforms[0].entities[entity_id].native_value is None
