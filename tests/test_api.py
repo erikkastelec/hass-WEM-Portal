@@ -222,19 +222,28 @@ async def test_make_api_call_maintenance(
 
 
 async def test_make_api_call_non_json_response(
-    api: WemPortalApi, aioclient_mock: AiohttpClientMocker
+    api: WemPortalApi,
+    aioclient_mock: AiohttpClientMocker,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Test HTTP 200 non-JSON HTML raises WemPortalError without re-login."""
-    aioclient_mock.post(URL, status=200, text="<html><body>Error</body></html>")
+    """Test HTTP 200 non-JSON HTML raises WemPortalError without re-login or leaking HTML."""
+    raw_html = "<html><body>Error</body></html>"
+    aioclient_mock.post(URL, status=200, text=raw_html)
 
     with (
+        caplog.at_level(logging.DEBUG, logger="custom_components.wemportal"),
         patch.object(api, "api_login") as mock_login,
         pytest.raises(WemPortalError, match="non-JSON response") as exc_info,
     ):
         await api.make_api_call(URL, data={"DeviceID": 1})
 
-    assert not isinstance(exc_info.value, ValueError)
+    assert type(exc_info.value) is WemPortalError
     assert isinstance(exc_info.value.__cause__, ValueError)
+    assert raw_html not in str(exc_info.value)
+    assert "<html>" not in str(exc_info.value)
+    assert raw_html not in caplog.text
+    assert "content_type=" in caplog.text
+    assert f"length={len(raw_html)}" in caplog.text
     assert aioclient_mock.call_count == 1
     assert api.valid_login is True
     mock_login.assert_not_called()
@@ -292,6 +301,23 @@ async def test_get_parameters_empty_body_skips_module(
 
     assert api.modules == modules
     assert "parameters" not in api.modules["1234"][(0, 9)]
+
+
+async def test_get_parameters_non_json_preserves_modules(
+    api: WemPortalApi, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test non-JSON HTTP 200 HTML propagates WemPortalError and preserves modules."""
+    aioclient_mock.post(
+        API_EVENT_TYPE_READ_URL, status=200, text="<html><body>Error</body></html>"
+    )
+    modules = {"1234": {(0, 9): {"Index": 0, "Type": 9, "Name": "Gerät 0"}}}
+    api.data = {"1234": {"ConnectionStatus": 0}}
+    api.modules = copy.deepcopy(modules)
+
+    with pytest.raises(WemPortalError, match="non-JSON response"):
+        await api.get_parameters()
+
+    assert api.modules == modules
 
 
 async def test_circuit_times_fetched_hourly(api: WemPortalApi) -> None:
@@ -791,6 +817,44 @@ async def test_get_circuit_times(api: WemPortalApi) -> None:
     assert is_fresh(sensor)
 
 
+@pytest.mark.parametrize(
+    "side_effect",
+    [
+        pytest.param([None], id="refresh-returns-none"),
+        pytest.param([{"JobID": 42}, None], id="read-returns-none"),
+    ],
+)
+async def test_get_circuit_times_none_response(
+    api: WemPortalApi,
+    caplog: pytest.LogCaptureFixture,
+    side_effect: list[object],
+) -> None:
+    """Test None responses in get_circuit_times log cleanly without inserting a partial sensor."""
+    api.data = {"1234": {}}
+    api.modules = {
+        "1234": {
+            (1, 2): {
+                "Index": 1,
+                "Type": 2,
+                "Name": "HK1",
+                "parameters": {"Heizprogramm1": {"DataType": 6}},
+            }
+        }
+    }
+
+    with (
+        caplog.at_level(logging.WARNING, logger="custom_components.wemportal"),
+        patch.object(api, "make_api_call", side_effect=side_effect),
+    ):
+        await api.get_circuit_times("1234")
+
+    assert api.data["1234"] == {}
+    assert "HK1-Heizprogramm1" not in api.data["1234"]
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelname == "WARNING"
+    assert "Unexpected circuit times" in caplog.records[0].getMessage()
+
+
 async def test_get_statistics(api: WemPortalApi) -> None:
     """Test a statistics group becomes an energy sensor."""
     api.data = {"1234": {}}
@@ -1051,6 +1115,67 @@ async def test_get_data_read_failure_keeps_stamp(api: WemPortalApi) -> None:
         await api.get_data(include_slow=False)
 
     assert api.data["1234"][VALUE_KEY] == old
+
+
+async def test_get_data_device_status_none_response(
+    api: WemPortalApi, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test DeviceStatus/Read returning None logs a clean WemPortalError warning."""
+    api.data = {"1234": {}}
+    api.modules = copy.deepcopy(MODULES)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="custom_components.wemportal"),
+        patch.object(api, "make_api_call", side_effect=[None, None, VALUES]),
+    ):
+        await api.get_data(include_slow=False)
+
+    assert any(
+        record.levelname == "WARNING"
+        and "Unexpected device status response" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+async def test_get_data_values_none_response(
+    api: WemPortalApi, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test DataAccess/Read returning None logs a clean WemPortalError warning."""
+    old = _stamped(time.monotonic() - 60)
+    api.data = {"1234": {VALUE_KEY: dict(old)}}
+    api.modules = copy.deepcopy(MODULES)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="custom_components.wemportal"),
+        patch.object(api, "make_api_call", side_effect=[STATUS_ONLINE, None, None]),
+    ):
+        await api.get_data(include_slow=False)
+
+    assert api.data["1234"][VALUE_KEY] == old
+    assert api.valid_login is False
+    assert any(
+        record.levelname == "WARNING"
+        and "Unexpected parameter data response" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+async def test_get_statistics_refresh_none_response(
+    api: WemPortalApi, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test Statistics/Refresh returning None logs a clean WemPortalError warning."""
+    api.data = {"1234": {}}
+
+    with (
+        caplog.at_level(logging.WARNING, logger="custom_components.wemportal"),
+        patch.object(api, "make_api_call", return_value=None),
+    ):
+        await api.get_statistics()
+
+    assert api.data["1234"] == {}
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelname == "WARNING"
+    assert "Unexpected statistics refresh response" in caplog.records[0].getMessage()
 
 
 async def test_get_data_one_device_busy(api: WemPortalApi) -> None:

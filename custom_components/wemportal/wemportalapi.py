@@ -345,6 +345,7 @@ class WemPortalApi:
                     method, url, headers=request_headers, json=data, timeout=REQUEST_TIMEOUT
                 ) as response:
                     status = response.status
+                    content_type = response.content_type
                     body = await response.text()
                     response.raise_for_status()
 
@@ -379,7 +380,12 @@ class WemPortalApi:
                 try:
                     parsed = json.loads(body)
                 except ValueError as exc:
-                    _LOGGER.debug("Non-JSON response from %s: %.200s", url, body)
+                    _LOGGER.debug(
+                        "Non-JSON response from %s (content_type=%s, length=%d)",
+                        url,
+                        content_type,
+                        len(body),
+                    )
                     raise WemPortalError(
                         f"{DATA_GATHERING_ERROR} Received non-JSON response from {url}"
                     ) from exc
@@ -595,6 +601,8 @@ class WemPortalApi:
                         API_DEVICE_STATUS_READ_URL,
                         data={"DeviceID": int(device_id)},
                     )
+                    if not isinstance(status_response, dict):
+                        raise WemPortalError("Unexpected device status response")
                     conn_status = CONNECTION_STATUSES.get(status_response.get("ConnectionStatus", -1), "unknown")
                     errors = status_response.get("Errors", [])
                     error_msg = ", ".join(str(e) for e in errors) if errors else "None"
@@ -648,6 +656,8 @@ class WemPortalApi:
                         API_DATA_ACCESS_READ_URL,
                         data=data,
                     )
+                    if not isinstance(values, dict):
+                        raise WemPortalError("Unexpected parameter data response")
                     WemPortalDataMapper.process_api_values(
                         device_id=device_id,
                         values_json=values,
@@ -697,9 +707,12 @@ class WemPortalApi:
                 "ParameterID": param_id,
             }
             try:
-                job_id = (
-                    await self.make_api_call(API_CIRCUIT_TIMES_REFRESH_URL, data=payload)
-                ).get("JobID")
+                refresh_resp = await self.make_api_call(
+                    API_CIRCUIT_TIMES_REFRESH_URL, data=payload
+                )
+                if not isinstance(refresh_resp, dict):
+                    raise WemPortalError("Unexpected circuit times refresh response")
+                job_id = refresh_resp.get("JobID")
                 if job_id is None:
                     continue
 
@@ -708,6 +721,8 @@ class WemPortalApi:
                     API_CIRCUIT_TIMES_READ_URL,
                     data={**payload, "JobID": job_id},
                 )
+                if not isinstance(schedule_resp, dict):
+                    raise WemPortalError("Unexpected circuit times response")
             except MaintenanceError:
                 raise
             except Exception as exc:
@@ -753,6 +768,8 @@ class WemPortalApi:
                     API_STATISTICS_REFRESH_URL,
                     data={"DeviceID": int(device_id)},
                 )
+                if not isinstance(refresh_resp, dict):
+                    raise WemPortalError("Unexpected statistics refresh response")
                 _LOGGER.debug("Statistics refresh response for device %s: %s", device_id, refresh_resp)
 
                 group_types = refresh_resp.get("GroupTypeDescriptions", [])
