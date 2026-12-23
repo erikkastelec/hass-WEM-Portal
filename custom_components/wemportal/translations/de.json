@@ -1,0 +1,40 @@
+{
+    "config": {
+        "step": {
+            "user": {
+                "data": {
+                    "username": "Benutzername (E-Mail-Adresse)",
+                    "password": "Passwort"
+                }
+            },
+            "reauth_confirm": {
+                "title": "Passwort erneut eingeben",
+                "description": "Das WEM-Portal hat das Passwort für {username} abgelehnt.",
+                "data": {
+                    "password": "Passwort"
+                }
+            }
+        },
+        "error": {
+            "cannot_connect": "Verbindung fehlgeschlagen",
+            "invalid_auth": "Ungültige Zugangsdaten",
+            "unknown": "Unerwarteter Fehler"
+        },
+        "abort": {
+            "already_configured": "Das Konto ist bereits eingerichtet",
+            "reauth_successful": "Erneute Anmeldung erfolgreich"
+        }
+    },
+    "options": {
+        "step": {
+            "init": {
+                "data": {
+                    "scan_interval": "Intervall für das Auslesen der Webseite (Standard 1800 s)",
+                    "api_scan_interval": "API-Abfrageintervall (Standard 300 s)",
+                    "language": "Sprache (Standard en)",
+                    "mode": "Modus (Standard api)"
+                }
+            }
+        }
+    }
+}
