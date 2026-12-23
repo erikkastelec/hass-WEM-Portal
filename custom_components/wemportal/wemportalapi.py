@@ -406,25 +406,48 @@ class WemPortalApi:
 
         try:
             for device in data["Devices"]:
-                device_id = device["ID"]
-                if device_id is None or isinstance(device_id, bool):
+                raw_id = device["ID"]
+                if isinstance(raw_id, bool):
                     raise WemPortalError("Malformed device data: invalid device ID")
-                device_id_str = str(device_id)
-                if not isinstance(device["Modules"], list):
-                    raise TypeError("Modules must be a list")
+                if isinstance(raw_id, int):
+                    device_id_str = str(raw_id)
+                elif isinstance(raw_id, str) and raw_id.strip() and raw_id == raw_id.strip():
+                    try:
+                        device_id_str = str(int(raw_id))
+                    except ValueError as exc:
+                        raise WemPortalError("Malformed device data: invalid device ID") from exc
+                else:
+                    raise WemPortalError("Malformed device data: invalid device ID")
+                conn_status = device["ConnectionStatus"]
+                if not isinstance(conn_status, int) or isinstance(conn_status, bool):
+                    raise WemPortalError("Malformed device data: invalid ConnectionStatus")
+                modules_list = device["Modules"]
+                if not isinstance(modules_list, list):
+                    raise WemPortalError("Malformed device data: Modules must be a list")
                 new_data[device_id_str] = dict(self.data.get(device_id_str, {}))
                 new_modules[device_id_str] = {}
-                for module in device["Modules"]:
-                    new_modules[device_id_str][(module["Index"], module["Type"])] = {
-                        "Index": module["Index"],
-                        "Type": module["Type"],
-                        "Name": module["Name"],
+                for module in modules_list:
+                    if not isinstance(module, dict):
+                        raise WemPortalError("Malformed device data: module must be a dict")
+                    module_index = module["Index"]
+                    module_type = module["Type"]
+                    module_name = module["Name"]
+                    if not isinstance(module_index, int) or isinstance(module_index, bool):
+                        raise WemPortalError("Malformed device data: invalid module Index")
+                    if not isinstance(module_type, int) or isinstance(module_type, bool):
+                        raise WemPortalError("Malformed device data: invalid module Type")
+                    if not isinstance(module_name, str):
+                        raise WemPortalError("Malformed device data: invalid module Name")
+                    new_modules[device_id_str][(module_index, module_type)] = {
+                        "Index": module_index,
+                        "Type": module_type,
+                        "Name": module_name,
                     }
-                new_data[device_id_str]["ConnectionStatus"] = device["ConnectionStatus"]
-                new_device_modules[device_id_str] = device["Modules"]
+                new_data[device_id_str]["ConnectionStatus"] = conn_status
+                new_device_modules[device_id_str] = modules_list
                 new_statistics_candidates[device_id_str] = [
                     module["Index"]
-                    for module in device["Modules"]
+                    for module in modules_list
                     if module["Type"] == STATISTICS_MODULE_TYPE
                 ]
         except (KeyError, TypeError) as exc:
@@ -434,6 +457,9 @@ class WemPortalApi:
         self.modules = new_modules
         self.device_modules = new_device_modules
         self.statistics_module_candidates = new_statistics_candidates
+        self.statistics_modules = {k: v for k, v in self.statistics_modules.items() if k in new_data}
+        self.statistics_groups = {k: v for k, v in self.statistics_groups.items() if k in new_data}
+        self.offline_devices = {k: v for k, v in self.offline_devices.items() if k in new_data}
 
     async def get_parameters(self):
         """Fetch the parameter definitions of the modules that don't have them yet."""
@@ -641,7 +667,7 @@ class WemPortalApi:
                             "ModuleType": module["Type"],
                             "Parameters": [{"ParameterID": parameter} for parameter in module["parameters"]],
                         }
-                        for module in self.modules[device_id].values()
+                        for module in (self.modules or {}).get(device_id, {}).values()
                         if module.get("parameters")
                     ],
                 }
@@ -694,7 +720,7 @@ class WemPortalApi:
         """Fetch the heating schedules (DataType == 6) of a device."""
         programs = [
             (module, param_id)
-            for module in self.modules[device_id].values()
+            for module in (self.modules or {}).get(device_id, {}).values()
             for param_id, param_data in module.get("parameters", {}).items()
             if param_data.get("DataType") == 6  # WemDataType.PROGRAM
         ]

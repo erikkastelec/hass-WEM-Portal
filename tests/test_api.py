@@ -1440,6 +1440,105 @@ async def test_get_devices_failure_preserves_state(api: WemPortalApi) -> None:
             "Malformed device data",
             id="device-modules-none",
         ),
+        pytest.param(
+            {"Devices": [{"ID": "", "ConnectionStatus": 0, "Modules": []}]},
+            "Malformed device data",
+            id="device-id-empty-str",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": "abc", "ConnectionStatus": 0, "Modules": []}]},
+            "Malformed device data",
+            id="device-id-non-numeric-str",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": 12.5, "ConnectionStatus": 0, "Modules": []}]},
+            "Malformed device data",
+            id="device-id-float",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": {}, "ConnectionStatus": 0, "Modules": []}]},
+            "Malformed device data",
+            id="device-id-dict",
+        ),
+        pytest.param(
+            {"Devices": [{"ConnectionStatus": 0, "Modules": []}]},
+            "Malformed device data",
+            id="device-id-missing",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": 1234, "ConnectionStatus": 0, "Modules": {}}]},
+            "Malformed device data",
+            id="device-modules-dict",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": 1234, "ConnectionStatus": 0, "Modules": ""}]},
+            "Malformed device data",
+            id="device-modules-str",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": 1234, "ConnectionStatus": 0, "Modules": [None]}]},
+            "Malformed device data",
+            id="device-module-none",
+        ),
+        pytest.param(
+            {
+                "Devices": [
+                    {
+                        "ID": 1234,
+                        "ConnectionStatus": 0,
+                        "Modules": [{"Index": "0", "Type": 9, "Name": "X"}],
+                    }
+                ]
+            },
+            "Malformed device data",
+            id="module-index-str",
+        ),
+        pytest.param(
+            {
+                "Devices": [
+                    {
+                        "ID": 1234,
+                        "ConnectionStatus": 0,
+                        "Modules": [{"Index": 0, "Type": False, "Name": "X"}],
+                    }
+                ]
+            },
+            "Malformed device data",
+            id="module-type-bool",
+        ),
+        pytest.param(
+            {
+                "Devices": [
+                    {
+                        "ID": 1234,
+                        "ConnectionStatus": 0,
+                        "Modules": [{"Index": 0, "Type": 9, "Name": 123}],
+                    }
+                ]
+            },
+            "Malformed device data",
+            id="module-name-int",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": 1234, "ConnectionStatus": None, "Modules": []}]},
+            "Malformed device data",
+            id="connection-status-none",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": 1234, "ConnectionStatus": "0", "Modules": []}]},
+            "Malformed device data",
+            id="connection-status-str",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": 1234, "ConnectionStatus": True, "Modules": []}]},
+            "Malformed device data",
+            id="connection-status-bool",
+        ),
+        pytest.param(
+            {"Devices": [{"ID": 1234, "ConnectionStatus": {}, "Modules": []}]},
+            "Malformed device data",
+            id="connection-status-dict",
+        ),
     ],
 )
 async def test_get_devices_malformed_payload_preserves_state(
@@ -1462,11 +1561,17 @@ async def test_get_devices_malformed_payload_preserves_state(
         "1234": [{"Index": 1, "Type": 2, "Name": "Old"}],
     }
     existing_candidates = {"1234": [3]}
+    existing_stats_modules = {"1234": 0}
+    existing_stats_groups = {"1234": {1}}
+    existing_offline = {"1234": "offline"}
 
     api.data = copy.deepcopy(existing_data)
     api.modules = copy.deepcopy(existing_modules)
     api.device_modules = copy.deepcopy(existing_device_modules)
     api.statistics_module_candidates = copy.deepcopy(existing_candidates)
+    api.statistics_modules = copy.deepcopy(existing_stats_modules)
+    api.statistics_groups = copy.deepcopy(existing_stats_groups)
+    api.offline_devices = copy.deepcopy(existing_offline)
 
     with (
         patch.object(api, "make_api_call", return_value=payload),
@@ -1478,6 +1583,9 @@ async def test_get_devices_malformed_payload_preserves_state(
     assert api.modules == existing_modules
     assert api.device_modules == existing_device_modules
     assert api.statistics_module_candidates == existing_candidates
+    assert api.statistics_modules == existing_stats_modules
+    assert api.statistics_groups == existing_stats_groups
+    assert api.offline_devices == existing_offline
 
 
 async def test_get_devices_malformed_payload_keeps_modules_none(
@@ -1487,18 +1595,100 @@ async def test_get_devices_malformed_payload_keeps_modules_none(
     api.data = {"1234": {"ConnectionStatus": 0}}
     assert api.modules is None
 
+    payload = {
+        "Devices": [
+            {
+                "ID": 1234,
+                "ConnectionStatus": 0,
+                "Modules": [{"Index": 0, "Type": 9, "Name": "Valid"}],
+            },
+            {"ID": None, "ConnectionStatus": 0, "Modules": []},
+        ]
+    }
     with (
-        patch.object(
-            api,
-            "make_api_call",
-            return_value={"Devices": [{"ID": None, "ConnectionStatus": 0, "Modules": []}]},
-        ),
+        patch.object(api, "make_api_call", return_value=payload),
         pytest.raises(WemPortalError, match="Malformed device data"),
     ):
         await api.get_devices()
 
     assert api.modules is None
     assert api.data == {"1234": {"ConnectionStatus": 0}}
+
+
+async def test_get_devices_valid_zero_and_numeric_str_ids(api: WemPortalApi) -> None:
+    """Test integer 0 and numeric string device IDs parse and store cleanly."""
+    devices = {
+        "Devices": [
+            {
+                "ID": 0,
+                "ConnectionStatus": 0,
+                "Modules": [{"Index": 0, "Type": 9, "Name": "Zero"}],
+            },
+            {
+                "ID": "1234",
+                "ConnectionStatus": 8,
+                "Modules": [{"Index": 1, "Type": 2, "Name": "OneTwoThreeFour"}],
+            },
+        ]
+    }
+
+    with patch.object(api, "make_api_call", return_value=devices):
+        await api.get_devices()
+
+    assert list(api.data) == ["0", "1234"]
+    assert api.data["0"]["ConnectionStatus"] == 0
+    assert api.data["1234"]["ConnectionStatus"] == 8
+    assert api.modules["0"] == {(0, 9): {"Index": 0, "Type": 9, "Name": "Zero"}}
+    assert api.modules["1234"] == {
+        (1, 2): {"Index": 1, "Type": 2, "Name": "OneTwoThreeFour"}
+    }
+    assert api.statistics_module_candidates == {"0": [0], "1234": []}
+
+
+async def test_get_devices_empty_list_prunes_removed_caches(api: WemPortalApi) -> None:
+    """Test an empty Devices list prunes removed devices from auxiliary caches."""
+    api.data = {"1234": {"ConnectionStatus": 0}}
+    api.modules = {"1234": {(0, 9): {"Index": 0, "Type": 9, "Name": "Old"}}}
+    api.device_modules = {"1234": [{"Index": 0, "Type": 9, "Name": "Old"}]}
+    api.statistics_module_candidates = {"1234": [0]}
+    api.statistics_modules = {"1234": 0}
+    api.statistics_groups = {"1234": {1}}
+    api.offline_devices = {"1234": "offline"}
+
+    with patch.object(api, "make_api_call", return_value={"Devices": []}):
+        await api.get_devices()
+
+    assert api.data == {}
+    assert api.modules == {}
+    assert api.device_modules == {}
+    assert api.statistics_module_candidates == {}
+    assert api.statistics_modules == {}
+    assert api.statistics_groups == {}
+    assert api.offline_devices == {}
+
+
+async def test_get_data_both_mode_empty_modules_no_key_error(
+    session: ClientSession,
+) -> None:
+    """Test get_data in both mode with empty modules and device 0000 does not raise KeyError."""
+    api = WemPortalApi("test", "test", session, config={"mode": "both"})
+    api.valid_login = True
+    api.data = {"0000": {}}
+    api.modules = {}
+
+    with patch.object(
+        api,
+        "make_api_call",
+        side_effect=[
+            STATUS_ONLINE,
+            None,
+            {"Modules": []},
+            {"GroupTypeDescriptions": []},
+        ],
+    ):
+        await api.get_data(include_slow=True)
+
+    assert api.data["0000"]["0000-ConnectionStatus"]["value"] == "online"
 
 
 def test_log_device_not_online_warns_on_transition(
