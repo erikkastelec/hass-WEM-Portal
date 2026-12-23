@@ -1,5 +1,6 @@
 """Utility functions for WEM Portal."""
 
+import math
 import time
 
 from homeassistant.components.number import NumberDeviceClass
@@ -30,7 +31,9 @@ def is_fresh(entry: dict, now: float | None = None) -> bool:
 
     Values without a stamp are always fresh.
     """
-    if UPDATED_AT not in entry or STALE_AFTER not in entry:
+    if not isinstance(entry, dict):
+        return True
+    if entry.get(UPDATED_AT) is None or entry.get(STALE_AFTER) is None:
         return True
     if now is None:
         now = time.monotonic()
@@ -51,22 +54,42 @@ def fix_value_and_uom(val, uom):
     """
 
     # special case: volume flow rate
-    if isinstance(val, str) and val.endswith("m3/h"):
-        return float(val.replace("m3/h", "")), UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR
+    if isinstance(val, str):
+        stripped = val.strip()
+        lowered = stripped.lower()
+        for suffix in ("m3/h", "m³/h"):
+            if lowered.endswith(suffix):
+                num_part = stripped[: -len(suffix)].strip()
+                if num_part in ("", "-", "--", "---"):
+                    return None, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR
+                try:
+                    num = float(num_part.replace(",", "."))
+                except ValueError:
+                    return val, None
+                if not math.isfinite(num):
+                    return None, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR
+                return num, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR
 
     # special case: no unit of measurement
-    if uom is None:
+    if uom is None or not isinstance(uom, str):
         return val, None
+
+    uom = uom.strip()
 
     # special case: empty string for unit of measurement for a number
     if uom == "":
+        if isinstance(val, bool):
+            return val, None
+        raw = val.strip().replace(",", ".") if isinstance(val, str) else val
         try:
-            return float(val), ""
+            num = float(raw)
         except (ValueError, TypeError):
             return val, None
+        if not math.isfinite(num):
+            return val, None
+        return num, ""
 
     uom = {
-        "":         None,
         "w":        UnitOfPower.WATT,
         "kw (w)":   UnitOfPower.WATT,
         "kw":       UnitOfPower.KILO_WATT,
@@ -74,7 +97,8 @@ def fix_value_and_uom(val, uom):
         "kw (w)h":  UnitOfEnergy.WATT_HOUR,
         "h":        UnitOfTime.HOURS,
         "hz":       UnitOfFrequency.HERTZ,
-        "m3/h":     UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR
+        "m3/h":     UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR,
+        "m³/h":     UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR,
     }.get(uom.lower(), uom)
     return val, uom
 

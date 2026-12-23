@@ -1,5 +1,6 @@
 """Test the wemportal utility functions."""
 
+import math
 from unittest.mock import patch
 
 import pytest
@@ -17,6 +18,7 @@ from homeassistant.const import (
 from custom_components.wemportal.utils import (
     STALE_AFTER,
     UPDATED_AT,
+    fix_value_and_uom,
     freshness,
     is_fresh,
     uom_to_device_class,
@@ -98,6 +100,9 @@ def test_uom_to_state_class(
         pytest.param({"value": 1}, True, id="no_stamp"),
         pytest.param({"value": 1, UPDATED_AT: 1000.0}, True, id="no_limit"),
         pytest.param({"value": 1, STALE_AFTER: 900}, True, id="no_updated_at"),
+        pytest.param({UPDATED_AT: None, STALE_AFTER: 900}, True, id="none_updated_at"),
+        pytest.param({UPDATED_AT: 1000.0, STALE_AFTER: None}, True, id="none_stale_after"),
+        pytest.param("not_a_dict", True, id="non_dict"),
         pytest.param({UPDATED_AT: 1000.0, STALE_AFTER: 900}, True, id="new"),
         pytest.param({UPDATED_AT: 101.0, STALE_AFTER: 900}, True, id="just_within"),
         pytest.param({UPDATED_AT: 100.0, STALE_AFTER: 900}, False, id="just_outside"),
@@ -107,6 +112,43 @@ def test_uom_to_state_class(
 def test_is_fresh(entry: dict, fresh: bool) -> None:
     """Test a value is fresh until it is older than its limit."""
     assert is_fresh(entry, now=1000.0) is fresh
+
+
+@pytest.mark.parametrize(
+    ("val", "uom", "expected_val", "expected_uom"),
+    [
+        ("1.5m3/h", None, 1.5, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR),
+        ("1,5 m3/h", None, 1.5, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR),
+        ("2,25 M³/H", None, 2.25, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR),
+        ("-- m3/h", None, None, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR),
+        ("--- m³/h", None, None, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR),
+        ("m3/h", None, None, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR),
+        ("NaN m3/h", None, None, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR),
+        ("inf m3/h", None, None, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR),
+        ("invalid m3/h", None, "invalid m3/h", None),
+        ("42", "", 42.0, ""),
+        ("42,5", "", 42.5, ""),
+        (True, "", True, None),
+        (False, "", False, None),
+        (float("inf"), "", float("inf"), None),
+        ("text", "", "text", None),
+        (10, 123, 10, None),
+        (10, "  kWh  ", 10, UnitOfEnergy.KILO_WATT_HOUR),
+        ("42", "   ", 42.0, ""),
+        (3.5, "m³/h", 3.5, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR),
+    ],
+)
+def test_fix_value_and_uom(val, uom, expected_val, expected_uom) -> None:
+    """Test WEM value and UoM normalization."""
+    assert fix_value_and_uom(val, uom) == (expected_val, expected_uom)
+
+
+def test_fix_value_and_uom_nan_unitless() -> None:
+    """Test non-finite float with empty UoM returns original NaN and None."""
+    nan = float("nan")
+    result_val, result_uom = fix_value_and_uom(nan, "")
+    assert math.isnan(result_val)
+    assert result_uom is None
 
 
 def test_freshness_and_is_fresh_default_now() -> None:
