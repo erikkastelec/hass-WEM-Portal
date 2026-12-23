@@ -1,11 +1,13 @@
 """Test the wemportal setup."""
 from datetime import timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -15,8 +17,8 @@ from pytest_homeassistant.common import (
     load_json_object_fixture,
 )
 
-from custom_components.wemportal import coordinator, migrate_unique_ids
-from custom_components.wemportal.const import DOMAIN
+from custom_components.wemportal import async_migrate_entry, coordinator, migrate_unique_ids
+from custom_components.wemportal.const import CONF_LANGUAGE, CONF_MODE, DOMAIN
 from custom_components.wemportal.exceptions import AuthError, MaintenanceError
 
 DEVICE_ID = "1234"
@@ -272,3 +274,110 @@ async def test_migrate_unique_ids_skips_invalid_siblings_on_first_device(
     assert entity_reg.async_get(entry.entity_id).unique_id == expected_new_id
     assert entity_reg.async_get_entity_id("sensor", DOMAIN, old_id) is None
     mock_coordinator.async_refresh.assert_not_called()
+
+
+@pytest.mark.usefixtures("mock_wemportal_api")
+async def test_migrate_entry_v1_to_v2(hass: HomeAssistant) -> None:
+    """Test a V1 config entry migrates to V2 and loads cleanly."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=1,
+        data={CONF_USERNAME: "user", CONF_PASSWORD: "pass"},
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.version == 2
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_migrate_entry_v3_rejected(hass: HomeAssistant) -> None:
+    """Test a future V3 config entry fails migration instead of downgrading."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        data={CONF_USERNAME: "user", CONF_PASSWORD: "pass"},
+    )
+    entry.add_to_hass(hass)
+
+    assert not await async_migrate_entry(hass, entry)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.version == 3
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
+
+
+@pytest.mark.usefixtures("mock_wemportal_api")
+async def test_options_flow_reloads_once(hass: HomeAssistant) -> None:
+    """Test saving changed options reloads a loaded config entry exactly once."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={CONF_USERNAME: "user", CONF_PASSWORD: "pass"},
+        options={CONF_LANGUAGE: "en", CONF_MODE: "api"},
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+
+    with patch.object(
+        hass.config_entries,
+        "async_reload",
+        wraps=hass.config_entries.async_reload,
+    ) as mock_reload:
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        assert result["type"] is FlowResultType.FORM
+
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            user_input={CONF_LANGUAGE: "de"},
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_LANGUAGE] == "de"
+    assert entry.state is ConfigEntryState.LOADED
+    mock_reload.assert_awaited_once_with(entry.entry_id)
+
+
+@pytest.mark.usefixtures("mock_wemportal_api")
+async def test_reauth_reloads_once(hass: HomeAssistant) -> None:
+    """Test completing reauth reloads a loaded config entry exactly once."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={CONF_USERNAME: "user", CONF_PASSWORD: "old-password"},
+        options={CONF_MODE: "web"},
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+
+    with patch.object(
+        hass.config_entries,
+        "async_reload",
+        wraps=hass.config_entries.async_reload,
+    ) as mock_reload, patch(
+        "custom_components.wemportal.config_flow.WemPortalScraper.login",
+    ):
+        result = await entry.start_reauth_flow(hass)
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "reauth_confirm"
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "new-password"}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_PASSWORD] == "new-password"
+    assert entry.state is ConfigEntryState.LOADED
+    mock_reload.assert_awaited_once_with(entry.entry_id)

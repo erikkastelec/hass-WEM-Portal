@@ -9,6 +9,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.wemportal.config_flow import (
+    WemPortalConfigFlow,
+    WemportalOptionsFlow,
+)
 from custom_components.wemportal.const import (
     CONF_LANGUAGE,
     CONF_MODE,
@@ -289,3 +293,17 @@ async def test_options_flow_legacy_language_normalization(
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_LANGUAGE] == expected_language
+
+
+def test_options_flow_uses_reload_mixin() -> None:
+    """Test options flow uses OptionsFlowWithReload instead of an update listener."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={CONF_USERNAME: "test-username", CONF_PASSWORD: "test-password"},
+    )
+    assert issubclass(WemportalOptionsFlow, config_entries.OptionsFlowWithReload)
+    assert isinstance(
+        WemPortalConfigFlow.async_get_options_flow(entry),
+        config_entries.OptionsFlowWithReload,
+    )

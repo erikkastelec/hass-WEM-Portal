@@ -125,21 +125,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: WemPortalConfigEntry) ->
     entry.runtime_data = WemPortalData(coordinator, hub_device.id)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
 
     return True
 
 
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
     """Handle schema migrations."""
-    # V1 to V2 migration is a no-op for the data schema, as entity ID migration 
-    # is handled dynamically inside async_setup_entry via migrate_unique_ids.
+    if config_entry.version > 2:
+        _LOGGER.error(
+            "Cannot downgrade %s config entry from version %s to 2",
+            DOMAIN,
+            config_entry.version,
+        )
+        return False
+
+    if config_entry.version < 2:
+        _LOGGER.debug(
+            "Migrating %s config entry from version %s to 2",
+            DOMAIN,
+            config_entry.version,
+        )
+        # V1 to V2 migration is a no-op for the data schema, as entity ID migration
+        # is handled dynamically inside async_setup_entry via migrate_unique_ids.
+        hass.config_entries.async_update_entry(config_entry, version=2)
+
     return True
-
-
-async def _async_entry_updated(hass: HomeAssistant, config_entry: WemPortalConfigEntry) -> None:
-    """Handle entry updates."""
-    await hass.config_entries.async_reload(config_entry.entry_id)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

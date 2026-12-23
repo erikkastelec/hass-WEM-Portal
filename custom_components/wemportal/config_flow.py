@@ -12,7 +12,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
@@ -163,7 +163,7 @@ class WemPortalConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-class WemportalOptionsFlow(OptionsFlow):
+class WemportalOptionsFlow(OptionsFlowWithReload):
     """Handle options."""
 
     @override
