@@ -1,40 +1,42 @@
 {
-    "config": {
-      "step": {
-        "user": {
-          "data": {
-            "username": "Username (email)",
-            "password": "Password"
-          }
-        },
-        "reauth_confirm": {
-          "title": "Re-enter the password",
-          "description": "The WEM Portal rejected the password for {username}.",
-          "data": {
-            "password": "Password"
-          }
+  "config": {
+    "step": {
+      "user": {
+        "data": {
+          "username": "Username (email)",
+          "password": "Password",
+          "language": "Language",
+          "mode": "Mode"
         }
       },
-      "error": {
-        "cannot_connect": "Failed to connect",
-        "invalid_auth": "Invalid authentication",
-        "unknown": "Unexpected error"
-      },
-      "abort": {
-        "already_configured": "Account is already configured",
-        "reauth_successful": "Re-authentication was successful"
+      "reauth_confirm": {
+        "title": "Re-enter the password",
+        "description": "The WEM Portal rejected the password for {username}.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
-    "options": {
-      "step": {
-        "init": {
-          "data": {
-            "scan_interval": "Web scraping interval (default = 1800 sec)",
-            "api_scan_interval": "Api scan interval (default = 300 sec)",
-            "language": "Language (default = en)",
-            "mode": "Mode(default = api)"
-          }
+    "error": {
+      "cannot_connect": "Failed to connect",
+      "invalid_auth": "Invalid authentication",
+      "unknown": "Unexpected error"
+    },
+    "abort": {
+      "already_configured": "Account is already configured",
+      "reauth_successful": "Re-authentication was successful"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "scan_interval": "Web scraping interval (default = 1800 sec)",
+          "api_scan_interval": "API scan interval (default = 300 sec)",
+          "language": "Language (default = en)",
+          "mode": "Mode (default = api)"
         }
       }
     }
   }
+}

@@ -4,7 +4,9 @@
       "user": {
         "data": {
           "username": "Username (email)",
-          "password": "Password"
+          "password": "Password",
+          "language": "Language",
+          "mode": "Mode"
         }
       },
       "reauth_confirm": {
@@ -30,9 +32,9 @@
       "init": {
         "data": {
           "scan_interval": "Web scraping interval (default = 1800 sec)",
-          "api_scan_interval": "Api scan interval (default = 300 sec)",
+          "api_scan_interval": "API scan interval (default = 300 sec)",
           "language": "Language (default = en)",
-          "mode": "Mode(default = api)"
+          "mode": "Mode (default = api)"
         }
       }
     }
