@@ -11,7 +11,7 @@ from rapidfuzz import process, utils
 
 from .const import _LOGGER
 from .coordinator import WemPortalConfigEntry
-from .entity import WemPortalWritableEntity
+from .entity import WemPortalWritableEntity, async_setup_platform_entities
 
 
 async def async_setup_entry(
@@ -20,40 +20,18 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Select entry setup."""
-
-    coordinator = config_entry.runtime_data.coordinator
-    known_selects: set[tuple[str, str]] = set()
-
-    @callback
-    def _async_add_new_selects() -> None:
-        entities: list[WemPortalSelect] = []
-        for device_id, entity_data in (coordinator.data or {}).items():
-            if not isinstance(entity_data, dict):
-                continue
-            for unique_id, values in entity_data.items():
-                if not isinstance(values, dict) or (device_id, unique_id) in known_selects:
-                    continue
-                if values.get("platform") == "select":
-                    entities.append(
-                        WemPortalSelect(
-                            coordinator, config_entry, device_id, unique_id, values
-                        )
-                    )
-                    known_selects.add((device_id, unique_id))
-        if entities:
-            async_add_entities(entities)
-
-    _async_add_new_selects()
-    config_entry.async_on_unload(coordinator.async_add_listener(_async_add_new_selects))
+    async_setup_platform_entities(
+        config_entry, async_add_entities, "select", WemPortalSelect
+    )
 
 
 class WemPortalSelect(WemPortalWritableEntity, SelectEntity):
-    """Representation of a WEM Portal Sensor."""
+    """Representation of a WEM Portal select."""
 
     def __init__(
         self, coordinator, config_entry: WemPortalConfigEntry, device_id, _unique_id, entity_data
     ) -> None:
-        """Initialize the sensor."""
+        """Initialize the select."""
         super().__init__(coordinator, config_entry, device_id, _unique_id, entity_data)
         self._options = entity_data["options"]
         self._options_names = entity_data["optionsNames"]

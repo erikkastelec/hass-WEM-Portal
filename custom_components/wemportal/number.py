@@ -10,7 +10,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import _LOGGER
 from .coordinator import WemPortalConfigEntry
-from .entity import WemPortalWritableEntity
+from .entity import WemPortalWritableEntity, async_setup_platform_entities
 from .utils import fix_value_and_uom, uom_to_number_device_class
 
 
@@ -20,31 +20,9 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Number entry setup."""
-
-    coordinator = config_entry.runtime_data.coordinator
-    known_numbers: set[tuple[str, str]] = set()
-
-    @callback
-    def _async_add_new_numbers() -> None:
-        entities: list[WemPortalNumber] = []
-        for device_id, entity_data in (coordinator.data or {}).items():
-            if not isinstance(entity_data, dict):
-                continue
-            for unique_id, values in entity_data.items():
-                if not isinstance(values, dict) or (device_id, unique_id) in known_numbers:
-                    continue
-                if values.get("platform") == "number":
-                    entities.append(
-                        WemPortalNumber(
-                            coordinator, config_entry, device_id, unique_id, values
-                        )
-                    )
-                    known_numbers.add((device_id, unique_id))
-        if entities:
-            async_add_entities(entities)
-
-    _async_add_new_numbers()
-    config_entry.async_on_unload(coordinator.async_add_listener(_async_add_new_numbers))
+    async_setup_platform_entities(
+        config_entry, async_add_entities, "number", WemPortalNumber
+    )
 
 
 class WemPortalNumber(WemPortalWritableEntity, NumberEntity):

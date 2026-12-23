@@ -2,13 +2,69 @@
 
 from typing import override
 
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import get_wemportal_unique_id
-from .const import DOMAIN
+from .const import DOMAIN, _LOGGER
 from .coordinator import WemPortalConfigEntry, WemPortalDataUpdateCoordinator
 from .utils import is_fresh
+
+
+def async_setup_platform_entities(
+    config_entry: WemPortalConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+    platform: str,
+    entity_cls: type["WemPortalEntity"],
+) -> None:
+    """Register initial and dynamically discovered entities for a platform."""
+    coordinator = config_entry.runtime_data.coordinator
+    known_entities: set[tuple[str, str]] = set()
+
+    @callback
+    def _async_add_new_entities() -> None:
+        if not coordinator.last_update_success or not isinstance(coordinator.data, dict):
+            return
+
+        entities: list[WemPortalEntity] = []
+        new_keys: list[tuple[str, str]] = []
+        for device_id, entity_data in coordinator.data.items():
+            if not isinstance(entity_data, dict):
+                continue
+            for unique_id, values in entity_data.items():
+                key = (str(device_id), str(unique_id))
+                if (
+                    not isinstance(values, dict)
+                    or key in known_entities
+                    or values.get("platform") != platform
+                ):
+                    continue
+                try:
+                    entity = entity_cls(
+                        coordinator, config_entry, device_id, unique_id, values
+                    )
+                except (KeyError, TypeError, ValueError, IndexError) as exc:
+                    _LOGGER.warning(
+                        "Skipping malformed %s entity %s/%s: %s",
+                        platform,
+                        device_id,
+                        unique_id,
+                        exc,
+                    )
+                    continue
+                entities.append(entity)
+                new_keys.append(key)
+
+        if entities:
+            known_entities.update(new_keys)
+            async_add_entities(entities)
+
+    _async_add_new_entities()
+    config_entry.async_on_unload(
+        coordinator.async_add_listener(_async_add_new_entities)
+    )
 
 
 class WemPortalEntity(CoordinatorEntity[WemPortalDataUpdateCoordinator]):

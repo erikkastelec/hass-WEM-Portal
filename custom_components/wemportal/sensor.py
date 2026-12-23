@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import _LOGGER
 from .coordinator import WemPortalConfigEntry
-from .entity import WemPortalEntity
+from .entity import WemPortalEntity, async_setup_platform_entities
 from .utils import fix_value_and_uom, uom_to_device_class, uom_to_state_class
 
 
@@ -21,32 +21,9 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Sensor entry setup."""
-
-    coordinator = config_entry.runtime_data.coordinator
-    known_sensors: set[tuple[str, str]] = set()
-
-    # Schedules and statistics only show up in later updates, so add new sensors then
-    @callback
-    def _async_add_new_sensors() -> None:
-        entities: list[WemPortalSensor] = []
-        for device_id, entity_data in (coordinator.data or {}).items():
-            if not isinstance(entity_data, dict):
-                continue
-            for unique_id, values in entity_data.items():
-                if not isinstance(values, dict) or (device_id, unique_id) in known_sensors:
-                    continue
-                if values.get("platform") == "sensor":
-                    entities.append(
-                        WemPortalSensor(
-                            coordinator, config_entry, device_id, unique_id, values
-                        )
-                    )
-                    known_sensors.add((device_id, unique_id))
-        if entities:
-            async_add_entities(entities)
-
-    _async_add_new_sensors()
-    config_entry.async_on_unload(coordinator.async_add_listener(_async_add_new_sensors))
+    async_setup_platform_entities(
+        config_entry, async_add_entities, "sensor", WemPortalSensor
+    )
 
 
 class WemPortalSensor(WemPortalEntity, SensorEntity):

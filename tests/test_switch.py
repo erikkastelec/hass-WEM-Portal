@@ -1,4 +1,5 @@
 """Test the wemportal switch platform."""
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -228,6 +229,7 @@ async def test_switch_dynamic_discovery(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
     mock_wemportal_api: MagicMock,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test switches discovered in later coordinator updates are added once."""
     initial_data = load_json_object_fixture("api_data.json")
@@ -244,17 +246,23 @@ async def test_switch_dynamic_discovery(
 
     mock_wemportal_api.fetch_data.return_value = load_json_object_fixture("api_data.json")
     coordinator = mock_config_entry.runtime_data.coordinator
-    await coordinator.async_refresh()
-    await hass.async_block_till_done()
+    with patch.object(
+        WemPortalSwitch, "__init__", autospec=True, side_effect=WemPortalSwitch.__init__
+    ) as mock_init:
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
 
-    entity_id = ent_reg.async_get_entity_id("switch", DOMAIN, unique_id)
-    assert entity_id is not None
-    state = hass.states.get(entity_id)
-    assert state is not None
-    assert state.state == "off"
+        assert mock_init.call_count == 1
+        entity_id = ent_reg.async_get_entity_id("switch", DOMAIN, unique_id)
+        assert entity_id is not None
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == "off"
 
-    await coordinator.async_refresh()
-    await hass.async_block_till_done()
+        mock_init.reset_mock()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        mock_init.assert_not_called()
 
     switch_entries = [
         entry
@@ -262,3 +270,93 @@ async def test_switch_dynamic_discovery(
         if entry.domain == "switch"
     ]
     assert len(switch_entries) == 1
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+async def test_switch_dynamic_discovery_batch_isolation(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test a malformed switch does not block valid siblings or poison later updates."""
+    bad_key = "Warmwasser-Bad"
+    initial_data = load_json_object_fixture("api_data.json")
+    del initial_data[DEVICE_ID][SWITCH_KEY]
+    mock_wemportal_api.fetch_data.return_value = initial_data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    batch_data = load_json_object_fixture("api_data.json")
+    batch_data[DEVICE_ID][bad_key] = {"platform": "switch"}
+    mock_wemportal_api.fetch_data.return_value = batch_data
+    coordinator = mock_config_entry.runtime_data.coordinator
+    with caplog.at_level(logging.WARNING):
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    ent_reg = er.async_get(hass)
+    good_uid = f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SWITCH_KEY}"
+    bad_uid = f"{mock_config_entry.entry_id}:{DEVICE_ID}:{bad_key}"
+    good_entity_id = ent_reg.async_get_entity_id("switch", DOMAIN, good_uid)
+    assert good_entity_id is not None
+    assert hass.states.get(good_entity_id).state == "off"
+    assert ent_reg.async_get_entity_id("switch", DOMAIN, bad_uid) is None
+    assert any(
+        r.levelno == logging.WARNING and bad_key in r.getMessage()
+        for r in caplog.records
+    )
+
+    fixed_data = load_json_object_fixture("api_data.json")
+    fixed_switch = dict(fixed_data[DEVICE_ID][SWITCH_KEY])
+    fixed_switch["friendlyName"] = "Fixed switch"
+    fixed_switch["value"] = 1.0
+    fixed_data[DEVICE_ID][bad_key] = fixed_switch
+    mock_wemportal_api.fetch_data.return_value = fixed_data
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    fixed_entity_id = ent_reg.async_get_entity_id("switch", DOMAIN, bad_uid)
+    assert fixed_entity_id is not None
+    assert hass.states.get(fixed_entity_id).state == "on"
+
+
+async def test_switch_unload_cleanup_and_reload(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test unload removes discovery listeners cleanly and reload re-discovers switches."""
+    initial_data = load_json_object_fixture("api_data.json")
+    del initial_data[DEVICE_ID][SWITCH_KEY]
+    mock_wemportal_api.fetch_data.return_value = initial_data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = mock_config_entry.runtime_data.coordinator
+    initial_listener_count = len(coordinator._listeners)
+    assert initial_listener_count > 0
+
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert len(coordinator._listeners) == 0
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    reloaded_coordinator = mock_config_entry.runtime_data.coordinator
+    assert len(reloaded_coordinator._listeners) == initial_listener_count
+
+    mock_wemportal_api.fetch_data.return_value = load_json_object_fixture("api_data.json")
+    await reloaded_coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    ent_reg = er.async_get(hass)
+    unique_id = f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SWITCH_KEY}"
+    entity_id = ent_reg.async_get_entity_id("switch", DOMAIN, unique_id)
+    assert entity_id is not None
+    assert hass.states.get(entity_id).state == "off"
