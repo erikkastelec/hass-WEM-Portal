@@ -6,12 +6,12 @@ import re
 from .translations import friendly_name_mapper, translate
 from .const import WemDataType
 
-_NON_WORD_RE = re.compile(r"[^a-zA-Z0-9äöüß]")
+_NON_WORD_RE = re.compile(r"[\W_]+")
 
 
 def _tokenize(text: str) -> set[str]:
-    """Split text into lowercase alphanumeric tokens."""
-    return set(_NON_WORD_RE.sub(" ", text.lower()).split())
+    """Split text into casefolded alphanumeric tokens."""
+    return set(_NON_WORD_RE.sub(" ", text.casefold()).split())
 
 
 def sanitize_value(value_str):
