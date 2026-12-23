@@ -3,6 +3,7 @@ import logging
 from unittest.mock import MagicMock
 
 import pytest
+from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_platform, entity_registry as er
@@ -170,3 +171,203 @@ async def test_sensor_malformed_coordinator_data(
     entity = _get_sensor_entity(hass, entity_id)
     assert entity.native_value is None
     assert entity.extra_state_attributes == {}
+
+
+@pytest.mark.parametrize(
+    "initial_value",
+    [
+        pytest.param(None, id="none"),
+        pytest.param("abc", id="str"),
+        pytest.param(True, id="bool_true"),
+        pytest.param(float("nan"), id="nan"),
+        pytest.param(float("inf"), id="inf"),
+    ],
+)
+async def test_sensor_unitless_counter_initial_invalid_recovers(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+    initial_value,
+) -> None:
+    """Test unitless counter starting invalid keeps unit='' and MEASUREMENT and recovers."""
+    data = load_json_object_fixture("api_data.json")
+    data[DEVICE_ID][SENSOR_KEY]["unit"] = ""
+    data[DEVICE_ID][SENSOR_KEY]["value"] = initial_value
+    mock_wemportal_api.fetch_data.return_value = data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SENSOR_KEY}"
+    )
+    assert entity_id is not None
+    entity = _get_sensor_entity(hass, entity_id)
+    assert entity.native_unit_of_measurement == ""
+    assert entity.state_class == SensorStateClass.MEASUREMENT
+    assert entity.native_value is None
+    assert hass.states.get(entity_id).state == STATE_UNKNOWN
+
+    updated_data = load_json_object_fixture("api_data.json")
+    updated_data[DEVICE_ID][SENSOR_KEY]["unit"] = ""
+    updated_data[DEVICE_ID][SENSOR_KEY]["value"] = 10
+    coordinator = mock_config_entry.runtime_data.coordinator
+    coordinator.data = updated_data
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+
+    assert entity.native_unit_of_measurement == ""
+    assert entity.state_class == SensorStateClass.MEASUREMENT
+    assert entity.native_value == 10.0
+    assert hass.states.get(entity_id).state == "10.0"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(float("nan"), id="nan"),
+        pytest.param(float("inf"), id="inf"),
+    ],
+)
+async def test_sensor_non_numeric_rejects_non_finite(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+    value: float,
+) -> None:
+    """Test non-numeric sensor rejects nan and inf to None/STATE_UNKNOWN."""
+    data = load_json_object_fixture("api_data.json")
+    data[DEVICE_ID][SENSOR_KEY]["unit"] = None
+    data[DEVICE_ID][SENSOR_KEY]["value"] = value
+    mock_wemportal_api.fetch_data.return_value = data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SENSOR_KEY}"
+    )
+    assert entity_id is not None
+    entity = _get_sensor_entity(hass, entity_id)
+    assert entity.native_value is None
+    assert hass.states.get(entity_id).state == STATE_UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("device_class", "expected_numeric"),
+    [
+        pytest.param(SensorDeviceClass.ENUM, False, id="enum"),
+        pytest.param(SensorDeviceClass.DATE, False, id="date"),
+        pytest.param(SensorDeviceClass.TIMESTAMP, False, id="timestamp"),
+        pytest.param(SensorDeviceClass.TEMPERATURE, True, id="temperature"),
+    ],
+)
+async def test_sensor_is_numeric_by_device_class(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+    device_class: SensorDeviceClass,
+    expected_numeric: bool,
+) -> None:
+    """Test _is_numeric_sensor classifies ENUM/DATE/TIMESTAMP non-numeric and TEMPERATURE numeric."""
+    data = load_json_object_fixture("api_data.json")
+    data[DEVICE_ID][SENSOR_KEY]["unit"] = None
+    data[DEVICE_ID][SENSOR_KEY]["device_class"] = device_class
+    data[DEVICE_ID][SENSOR_KEY]["value"] = None
+    mock_wemportal_api.fetch_data.return_value = data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SENSOR_KEY}"
+    )
+    assert entity_id is not None
+    entity = _get_sensor_entity(hass, entity_id)
+    assert entity._is_numeric_sensor(None) is expected_numeric
+
+
+async def test_sensor_empty_state_class_not_numeric(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test malformed state_class='' with unit=None is not forced into numeric mode."""
+    data = load_json_object_fixture("api_data.json")
+    data[DEVICE_ID][SENSOR_KEY]["unit"] = None
+    data[DEVICE_ID][SENSOR_KEY]["state_class"] = ""
+    data[DEVICE_ID][SENSOR_KEY]["value"] = "status_ok"
+    mock_wemportal_api.fetch_data.return_value = data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SENSOR_KEY}"
+    )
+    assert entity_id is not None
+    entity = _get_sensor_entity(hass, entity_id)
+    assert entity._is_numeric_sensor(None) is False
+    assert entity.native_value == "status_ok"
+
+
+async def test_sensor_numeric_hides_raw_json_attribute(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test numeric sensor receiving a JSON string does not expose Raw_JSON."""
+    data = load_json_object_fixture("api_data.json")
+    data[DEVICE_ID][SENSOR_KEY]["unit"] = "°C"
+    data[DEVICE_ID][SENSOR_KEY]["value"] = '{"a": 1}'
+    mock_wemportal_api.fetch_data.return_value = data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SENSOR_KEY}"
+    )
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == STATE_UNKNOWN
+    assert "Raw_JSON" not in state.attributes
+    entity = _get_sensor_entity(hass, entity_id)
+    assert "Raw_JSON" not in entity.extra_state_attributes
+
+
+async def test_sensor_huge_int_coordinator_update(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test huge integer (10**400) in coordinator update does not raise."""
+    data = load_json_object_fixture("api_data.json")
+    mock_wemportal_api.fetch_data.return_value = data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SENSOR_KEY}"
+    )
+    assert hass.states.get(entity_id).state == "21.5"
+
+    updated_data = load_json_object_fixture("api_data.json")
+    updated_data[DEVICE_ID][SENSOR_KEY]["value"] = 10**400
+    coordinator = mock_config_entry.runtime_data.coordinator
+    coordinator.data = updated_data
+    with caplog.at_level(logging.WARNING):
+        coordinator.async_update_listeners()
+        await hass.async_block_till_done()
+
+    entity = _get_sensor_entity(hass, entity_id)
+    assert entity.native_value is None
+    assert hass.states.get(entity_id).state == STATE_UNKNOWN

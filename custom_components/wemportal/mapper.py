@@ -28,10 +28,13 @@ def sanitize_value(value_str):
         try:
             num = float(stripped.replace(",", "."))
             return num if math.isfinite(num) else value_str
-        except ValueError:
+        except (ValueError, OverflowError):
             return value_str
     if isinstance(value_str, (int, float)):
-        return float(value_str) if math.isfinite(value_str) else value_str
+        try:
+            return float(value_str) if math.isfinite(value_str) else value_str
+        except OverflowError:
+            return value_str
     return value_str
 
 
@@ -93,7 +96,16 @@ class WemPortalDataMapper:
                 or "ModuleType" not in module
             ):
                 continue
-            module_tuple = (module["ModuleIndex"], module["ModuleType"])
+            module_index = module["ModuleIndex"]
+            module_type = module["ModuleType"]
+            if (
+                isinstance(module_index, bool)
+                or isinstance(module_type, bool)
+                or not isinstance(module_index, (int, str))
+                or not isinstance(module_type, (int, str))
+            ):
+                continue
+            module_tuple = (module_index, module_type)
             if module_tuple not in device_modules:
                 continue
 
@@ -104,6 +116,8 @@ class WemPortalDataMapper:
                 if not isinstance(value, dict) or "ParameterID" not in value:
                     continue
                 param_id = value["ParameterID"]
+                if isinstance(param_id, bool) or not isinstance(param_id, (int, str)):
+                    continue
                 if param_id not in device_params:
                     continue
 
@@ -124,7 +138,10 @@ class WemPortalDataMapper:
                 enum_values = [
                     x
                     for x in (parameter.get("EnumValues") or [])
-                    if isinstance(x, dict) and "Value" in x and "Name" in x
+                    if isinstance(x, dict)
+                    and "Value" in x
+                    and "Name" in x
+                    and isinstance(x["Name"], str)
                 ]
                 if enum_values:
                     final_value = sanitize_value(string_val)
@@ -197,7 +214,10 @@ class WemPortalDataMapper:
                             }
                             mapped_writeable_keys.add(name)
                     elif data_type == WemDataType.SWITCH:
-                        if isinstance(final_value, str) and final_value.startswith("{"):
+                        if (
+                            isinstance(final_value, str)
+                            and final_value.strip().startswith("{")
+                        ):
                             pass  # It's a JSON schedule, fallback to sensor
                         elif int(min_val) == 0 and int(max_val) == 1:
                             api_data[device_id][name] = {

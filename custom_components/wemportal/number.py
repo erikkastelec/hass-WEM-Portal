@@ -54,7 +54,7 @@ class WemPortalNumber(WemPortalWritableEntity, NumberEntity):
 
         try:
             num = float(val)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             _LOGGER.warning(
                 'Invalid numeric number value for "%s": %r -> set to None',
                 self._attr_name,
@@ -122,7 +122,7 @@ class WemPortalNumber(WemPortalWritableEntity, NumberEntity):
                 self._attr_native_unit_of_measurement
             )
 
-        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
             self._attr_native_value = None
             _LOGGER.warning("Can't find %s (%s)", self._attr_unique_id, exc)
             _LOGGER.debug("Sensor data %s", self.coordinator.data)

@@ -172,6 +172,15 @@ async def test_hass_async_get_translations(hass: HomeAssistant, lang: str) -> No
         ("Vorlauftemperatur", "Flow Temperature"),
         ("el. leistung", "Electrical Output"),
         ("el.energie", "Electrical Energy"),
+        ("normaltemperatur", "Normal Temperature"),
+        ("normalbetrieb", "Normalbetrieb"),
+        ("partymodus", "Partymodus"),
+        ("wärmepumpe_el.energie", "Heat Pumpe Electrical Energy"),
+        ("äende", "Äende"),
+        ("normalü", "Normalü"),
+        ("öparty", "Öparty"),
+        ("äel.energie", "Äel. Energy"),
+        ("über_ende", "Über End"),
     ],
 )
 def test_translate_en_boundaries_and_compounds(source: str, expected: str) -> None:

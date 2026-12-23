@@ -210,6 +210,7 @@ class WemPortalApi:
         self._login_lock = asyncio.Lock()
         self._reauth_lock = asyncio.Lock()
         self._login_generation = 0
+        self._last_failed_reauth: tuple[int, float, Exception] | None = None
 
     async def fetch_data(self, enabled_devices=None, include_slow=True):
         """Fetch the data, where include_slow also fetches schedules and statistics."""
@@ -289,6 +290,7 @@ class WemPortalApi:
 
     async def api_login(self):
         async with self._login_lock:
+            self._last_failed_reauth = None
             payload = {
                 "Name": self.username,
                 "PasswordUTF8": self.password,
@@ -369,8 +371,18 @@ class WemPortalApi:
                 if is_auth_error and attempt < attempts - 1:
                     async with self._reauth_lock:
                         if not (self.valid_login and self._login_generation != login_gen):
+                            if (
+                                self._last_failed_reauth is not None
+                                and self._last_failed_reauth[0] == login_gen
+                                and (time.monotonic() - self._last_failed_reauth[1]) < RELOGIN_DELAY
+                            ):
+                                raise self._last_failed_reauth[2]
                             _LOGGER.info("Session expired for %s. Re-authenticating...", url)
-                            await self.api_login()
+                            try:
+                                await self.api_login()
+                            except Exception as exc:
+                                self._last_failed_reauth = (login_gen, time.monotonic(), exc)
+                                raise
                             await asyncio.sleep(RELOGIN_DELAY)
                     continue  # Loop back around and retry
 
@@ -741,12 +753,12 @@ class WemPortalApi:
             await self.get_statistics(enabled_devices)
 
     async def get_circuit_times(self, device_id):
-        """Fetch the heating schedules (DataType == 6) of a device."""
+        """Fetch the heating schedules (WemDataType.PROGRAM) of a device."""
         programs = [
             (module, param_id)
             for module in (self.modules or {}).get(device_id, {}).values()
-            for param_id, param_data in module.get("parameters", {}).items()
-            if param_data.get("DataType") == WemDataType.PROGRAM
+            for param_id, param_data in (module.get("parameters") or {}).items()
+            if isinstance(param_data, dict) and param_data.get("DataType") == WemDataType.PROGRAM
         ]
         for module, param_id in programs:
             request = f"CircuitTimes for {param_id} (device {device_id})"

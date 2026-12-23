@@ -187,6 +187,7 @@ async def test_select_dynamic_discovery_multi_device(
 @pytest.mark.parametrize(
     ("options", "options_names"),
     [
+        pytest.param([], [], id="empty_options"),
         pytest.param([0, 1], ["OnlyOne"], id="mismatched_lengths"),
         pytest.param("01", ["Standby", "Automatic"], id="options_not_list"),
         pytest.param([0, 1], "Standby", id="options_names_not_list"),
@@ -232,9 +233,13 @@ async def test_select_invalid_options_skipped(
         pytest.param(3, STATE_UNKNOWN, id="unknown_int_no_fuzzy"),
         pytest.param("3", STATE_UNKNOWN, id="unknown_numeric_str_no_fuzzy"),
         pytest.param("1.0", "Stufe 1", id="numeric_float_string_matches_int"),
+        pytest.param("1,0", "Stufe 1", id="numeric_comma_string_matches_int"),
         pytest.param(1.7, STATE_UNKNOWN, id="non_integer_float"),
         pytest.param(float("inf"), STATE_UNKNOWN, id="inf"),
+        pytest.param("-inf", STATE_UNKNOWN, id="neg_inf_string"),
+        pytest.param("NaN", STATE_UNKNOWN, id="nan_string"),
         pytest.param("1e309", STATE_UNKNOWN, id="overflow_numeric_string"),
+        pytest.param(10**400, STATE_UNKNOWN, id="overflow_huge_int"),
         pytest.param(True, STATE_UNKNOWN, id="bool_true"),
         pytest.param("---", STATE_UNKNOWN, id="punctuation_only"),
         pytest.param(None, STATE_UNKNOWN, id="none"),

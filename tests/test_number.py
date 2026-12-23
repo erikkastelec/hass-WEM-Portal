@@ -265,3 +265,38 @@ async def test_number_malformed_coordinator_update(
     ]
     assert len(platforms) == 1
     assert platforms[0].entities[entity_id].native_value is None
+
+
+async def test_number_huge_int_coordinator_update(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test huge integer (10**400) during update does not raise and clears native_value."""
+    data = load_json_object_fixture("api_data.json")
+    mock_wemportal_api.fetch_data.return_value = data
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "number", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{NUMBER_KEY}"
+    )
+    assert hass.states.get(entity_id).state == "20.0"
+
+    updated_data = load_json_object_fixture("api_data.json")
+    updated_data[DEVICE_ID][NUMBER_KEY]["value"] = 10**400
+    coordinator = mock_config_entry.runtime_data.coordinator
+    coordinator.data = updated_data
+    with caplog.at_level(logging.WARNING):
+        coordinator.async_update_listeners()
+        await hass.async_block_till_done()
+
+    assert hass.states.get(entity_id).state == STATE_UNKNOWN
+    platforms = [
+        p for p in entity_platform.async_get_platforms(hass, DOMAIN) if p.domain == "number"
+    ]
+    assert len(platforms) == 1
+    assert platforms[0].entities[entity_id].native_value is None

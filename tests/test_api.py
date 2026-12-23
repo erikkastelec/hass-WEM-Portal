@@ -2096,3 +2096,93 @@ async def test_concurrent_make_api_call_coalesces_reauth(
     assert login_calls == 1
     assert api.valid_login is True
     assert api._login_generation == 1
+
+
+@pytest.mark.parametrize(
+    ("login_status", "login_json", "expected_error"),
+    [
+        pytest.param(400, {"Status": 1, "Message": "Bad credentials"}, AuthError, id="auth-error"),
+        pytest.param(200, "<html>error</html>", WemPortalError, id="wem-portal-error"),
+    ],
+)
+async def test_concurrent_make_api_call_coalesces_failed_reauth(
+    api: WemPortalApi,
+    aioclient_mock: AiohttpClientMocker,
+    login_status: int,
+    login_json: object,
+    expected_error: type[Exception],
+) -> None:
+    """Test concurrent 401 responses coalesce a failed re-auth and release the lock."""
+    initial_calls = 0
+    login_calls = 0
+    both_in_flight = asyncio.Event()
+
+    async def handle_url(method, url, data):
+        nonlocal initial_calls
+        initial_calls += 1
+        if initial_calls == 2:
+            both_in_flight.set()
+        await both_in_flight.wait()
+        return AiohttpClientMockResponse(method, url, status=401)
+
+    async def handle_login(method, url, data):
+        nonlocal login_calls
+        login_calls += 1
+        if isinstance(login_json, str):
+            return AiohttpClientMockResponse(method, url, status=login_status, text=login_json)
+        return AiohttpClientMockResponse(method, url, status=login_status, json=login_json)
+
+    aioclient_mock.post(URL, side_effect=handle_url)
+    aioclient_mock.post(API_LOGIN_URL, side_effect=handle_login)
+
+    results = await asyncio.wait_for(
+        asyncio.gather(
+            api.make_api_call(URL, data={"DeviceID": 1}),
+            api.make_api_call(URL, data={"DeviceID": 2}),
+            return_exceptions=True,
+        ),
+        timeout=5,
+    )
+
+    assert len(results) == 2
+    assert all(isinstance(result, expected_error) for result in results)
+    assert login_calls == 1
+    assert api.valid_login is False
+    assert not api._reauth_lock.locked()
+    assert not api._login_lock.locked()
+
+
+async def test_get_circuit_times_skips_malformed_parameters(api: WemPortalApi) -> None:
+    """Test get_circuit_times skips None parameters and non-dict parameter entries."""
+    api.data = {"1234": {}}
+    api.modules = {
+        "1234": {
+            (0, 2): {
+                "Index": 0,
+                "Type": 2,
+                "Name": "HK0",
+                "parameters": None,
+            },
+            (1, 2): {
+                "Index": 1,
+                "Type": 2,
+                "Name": "HK1",
+                "parameters": {
+                    "Broken": None,
+                    "AlsoBroken": "not-a-dict",
+                    "Heizprogramm1": {"DataType": WemDataType.PROGRAM},
+                },
+            },
+        }
+    }
+    refresh = {"JobID": 42}
+    schedule = {"CircuitTimesDay": ["Mo"], "PossibleValues": [1]}
+
+    with patch.object(
+        api, "make_api_call", side_effect=[refresh, schedule]
+    ) as mock_call:
+        await api.get_circuit_times("1234")
+
+    assert mock_call.call_count == 2
+    assert list(api.data["1234"]) == ["HK1-Heizprogramm1"]
+    assert api.data["1234"]["HK1-Heizprogramm1"]["value"] == "Active"

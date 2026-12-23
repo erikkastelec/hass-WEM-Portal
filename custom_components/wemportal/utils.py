@@ -64,7 +64,7 @@ def fix_value_and_uom(val, uom):
                     return None, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR
                 try:
                     num = float(num_part.replace(",", "."))
-                except ValueError:
+                except (ValueError, OverflowError):
                     return val, None
                 if not math.isfinite(num):
                     return None, UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR
@@ -83,7 +83,7 @@ def fix_value_and_uom(val, uom):
         raw = val.strip().replace(",", ".") if isinstance(val, str) else val
         try:
             num = float(raw)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             return val, None
         if not math.isfinite(num):
             return val, None

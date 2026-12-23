@@ -39,6 +39,7 @@ class WemPortalSelect(WemPortalWritableEntity, SelectEntity):
         if (
             not isinstance(options, list)
             or not isinstance(options_names, list)
+            or not options
             or len(options) != len(options_names)
             or not all(isinstance(name, str) for name in options_names)
         ):
@@ -77,12 +78,15 @@ class WemPortalSelect(WemPortalWritableEntity, SelectEntity):
         int_val = None
         if isinstance(val, (int, float)):
             is_numeric = True
-            if math.isfinite(val) and float(val).is_integer():
-                int_val = int(val)
+            try:
+                if math.isfinite(val) and float(val).is_integer():
+                    int_val = int(val)
+            except OverflowError:
+                pass
         elif isinstance(val, str):
             try:
                 parsed = float(val.strip().replace(",", "."))
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
             else:
                 is_numeric = True
@@ -148,7 +152,7 @@ class WemPortalSelect(WemPortalWritableEntity, SelectEntity):
         """Handle updated data from the coordinator."""
         try:
             val = self.coordinator.data[self._device_id][self._data_key]["value"]
-        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
             self._attr_current_option = None
             _LOGGER.warning("Can't find %s (%s)", self._attr_unique_id, exc)
             _LOGGER.debug("Sensor data %s", self.coordinator.data)

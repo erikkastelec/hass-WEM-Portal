@@ -98,6 +98,11 @@ def test_api_mode_platforms_and_freshness() -> None:
             "DataType": WemDataType.SWITCH,
         },
         {
+            "ParameterID": "ScheduleWhitespace",
+            "IsWriteable": True,
+            "DataType": WemDataType.SWITCH,
+        },
+        {
             "ParameterID": "Aussentemperatur",
             "IsWriteable": False,
             "DataType": WemDataType.NUMBER_STEP_HALF,
@@ -110,6 +115,11 @@ def test_api_mode_platforms_and_freshness() -> None:
         {"ParameterID": "WW-Push", "StringValue": "Ein", "Unit": None},
         {"ParameterID": "BoostRange", "NumericValue": 3, "Unit": None},
         {"ParameterID": "Schedule", "StringValue": '{"mon": []}', "Unit": None},
+        {
+            "ParameterID": "ScheduleWhitespace",
+            "StringValue": '  {"mon": []}',
+            "Unit": None,
+        },
         {"ParameterID": "Aussentemperatur", "NumericValue": 8.4, "Unit": "°C"},
     ]
 
@@ -167,6 +177,10 @@ def test_api_mode_platforms_and_freshness() -> None:
     schedule = device_data["Heizkreis-Schedule"]
     assert schedule["platform"] == "sensor"
     assert schedule["value"] == '{"mon": []}'
+
+    schedule_ws = device_data["Heizkreis-ScheduleWhitespace"]
+    assert schedule_ws["platform"] == "sensor"
+    assert schedule_ws["value"] == '  {"mon": []}'
 
     readonly = device_data["Heizkreis-Aussentemperatur"]
     assert readonly["platform"] == "sensor"
@@ -502,6 +516,8 @@ def test_sanitize_value_hardened() -> None:
     assert sanitize_value(inf) == inf
     nan = float("nan")
     assert math.isnan(sanitize_value(nan))
+    huge = 10**400
+    assert sanitize_value(huge) == huge
 
 
 def test_process_api_values_null_safety_and_empty_enum_select() -> None:
@@ -569,6 +585,9 @@ def test_process_api_values_null_safety_and_empty_enum_select() -> None:
         "Modules": [
             "not-a-dict",
             {"ModuleIndex": 0},
+            {"ModuleIndex": [], "ModuleType": 1, "Values": []},
+            {"ModuleIndex": 1, "ModuleType": {}, "Values": []},
+            {"ModuleIndex": True, "ModuleType": 1, "Values": []},
             {"ModuleIndex": 0, "ModuleType": 1, "Values": None},
             {
                 "ModuleIndex": 0,
@@ -581,6 +600,8 @@ def test_process_api_values_null_safety_and_empty_enum_select() -> None:
                 "Values": [
                     "bad-value",
                     {"NumericValue": 5},
+                    {"ParameterID": {}, "NumericValue": 5},
+                    {"ParameterID": True, "NumericValue": 5},
                     {"ParameterID": "EmptySelect", "StringValue": "1", "Unit": None},
                     {"ParameterID": "NullSelect", "StringValue": None, "Unit": None},
                     {"ParameterID": "NullString", "StringValue": None, "Unit": None},
@@ -625,6 +646,15 @@ def test_writeable_fallback_sensors_refresh_on_poll_2(mode: str) -> None:
             "IsWriteable": True,
             "DataType": 99,
         },
+        {
+            "ParameterID": "NonStrEnumSelect",
+            "IsWriteable": True,
+            "DataType": WemDataType.SELECT,
+            "EnumValues": [
+                {"Value": 0, "Name": None},
+                {"Value": 1, "Name": 123},
+            ],
+        },
     ]
     device_id, values_poll1, modules_dict = _make_inputs(
         "Heizkreis",
@@ -632,6 +662,7 @@ def test_writeable_fallback_sensors_refresh_on_poll_2(mode: str) -> None:
         [
             {"ParameterID": "Schedule", "StringValue": '{"mon": []}', "Unit": None},
             {"ParameterID": "UnknownWriteable", "NumericValue": 1, "Unit": None},
+            {"ParameterID": "NonStrEnumSelect", "StringValue": "0", "Unit": None},
         ],
     )
     _, values_poll2, _ = _make_inputs(
@@ -644,6 +675,7 @@ def test_writeable_fallback_sensors_refresh_on_poll_2(mode: str) -> None:
                 "Unit": None,
             },
             {"ParameterID": "UnknownWriteable", "NumericValue": 2, "Unit": None},
+            {"ParameterID": "NonStrEnumSelect", "StringValue": "1", "Unit": None},
         ],
     )
     api_data: dict = {device_id: {}}
@@ -665,6 +697,9 @@ def test_writeable_fallback_sensors_refresh_on_poll_2(mode: str) -> None:
     assert api_data[device_id]["Heizkreis-UnknownWriteable"]["platform"] == "sensor"
     assert api_data[device_id]["Heizkreis-UnknownWriteable"]["value"] == 1
     assert api_data[device_id]["Heizkreis-UnknownWriteable"]["updated_at"] == 1.0
+    assert api_data[device_id]["Heizkreis-NonStrEnumSelect"]["platform"] == "sensor"
+    assert api_data[device_id]["Heizkreis-NonStrEnumSelect"]["value"] == 0.0
+    assert api_data[device_id]["Heizkreis-NonStrEnumSelect"]["updated_at"] == 1.0
 
     WemPortalDataMapper.process_api_values(
         device_id=device_id,
@@ -680,6 +715,8 @@ def test_writeable_fallback_sensors_refresh_on_poll_2(mode: str) -> None:
     assert api_data[device_id]["Heizkreis-Schedule"]["updated_at"] == 2.0
     assert api_data[device_id]["Heizkreis-UnknownWriteable"]["value"] == 2
     assert api_data[device_id]["Heizkreis-UnknownWriteable"]["updated_at"] == 2.0
+    assert api_data[device_id]["Heizkreis-NonStrEnumSelect"]["value"] == 1.0
+    assert api_data[device_id]["Heizkreis-NonStrEnumSelect"]["updated_at"] == 2.0
 
 
 def test_program_datatype_does_not_overwrite_circuit_times_schedule() -> None:

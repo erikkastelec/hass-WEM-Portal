@@ -131,6 +131,7 @@ def test_is_fresh(entry: dict, fresh: bool) -> None:
         (True, "", True, None),
         (False, "", False, None),
         (float("inf"), "", float("inf"), None),
+        (10**400, "", 10**400, None),
         ("text", "", "text", None),
         (10, 123, 10, None),
         (10, "  kWh  ", 10, UnitOfEnergy.KILO_WATT_HOUR),
@@ -140,7 +141,11 @@ def test_is_fresh(entry: dict, fresh: bool) -> None:
 )
 def test_fix_value_and_uom(val, uom, expected_val, expected_uom) -> None:
     """Test WEM value and UoM normalization."""
-    assert fix_value_and_uom(val, uom) == (expected_val, expected_uom)
+    result_val, result_uom = fix_value_and_uom(val, uom)
+    assert result_val == expected_val
+    assert result_uom == expected_uom
+    assert type(result_val) is type(expected_val)
+    assert type(result_uom) is type(expected_uom)
 
 
 def test_fix_value_and_uom_nan_unitless() -> None:
