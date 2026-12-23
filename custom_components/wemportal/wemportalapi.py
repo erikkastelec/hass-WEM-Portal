@@ -39,6 +39,7 @@ from .const import (
     STALE_AFTER_INTERVALS,
     STATISTICS_MODULE_PROBE_LIMIT,
     STATISTICS_MODULE_TYPE,
+    WemDataType,
 )
 from .exceptions import (
     AuthError,
@@ -206,6 +207,9 @@ class WemPortalApi:
         # Last non-online status logged per device, so warnings fire on entry or status change
         self.offline_devices: dict[str, str] = {}
         self.api_version = None
+        self._login_lock = asyncio.Lock()
+        self._reauth_lock = asyncio.Lock()
+        self._login_generation = 0
 
     async def fetch_data(self, enabled_devices=None, include_slow=True):
         """Fetch the data, where include_slow also fetches schedules and statistics."""
@@ -284,46 +288,48 @@ class WemPortalApi:
         return refreshed
 
     async def api_login(self):
-        payload = {
-            "Name": self.username,
-            "PasswordUTF8": self.password,
-            "AppID": "com.weishaupt.wemapp",
-            "AppVersion": "2.0.2",
-            "ClientOS": "Android",
-        }
-        self.valid_login = False
-        self.session.cookie_jar.clear()
-        try:
-            async with self.session.post(
-                API_LOGIN_URL, data=payload, headers=self.headers, timeout=REQUEST_TIMEOUT
-            ) as response:
-                status = response.status
-                body = await response.text()
-        except (aiohttp.ClientError, TimeoutError) as exc:
-            raise WemPortalError(f"API login failed: {exc}") from exc
+        async with self._login_lock:
+            payload = {
+                "Name": self.username,
+                "PasswordUTF8": self.password,
+                "AppID": "com.weishaupt.wemapp",
+                "AppVersion": "2.0.2",
+                "ClientOS": "Android",
+            }
+            self.valid_login = False
+            self.session.cookie_jar.clear()
+            try:
+                async with self.session.post(
+                    API_LOGIN_URL, data=payload, headers=self.headers, timeout=REQUEST_TIMEOUT
+                ) as response:
+                    status = response.status
+                    body = await response.text()
+            except (aiohttp.ClientError, TimeoutError) as exc:
+                raise WemPortalError(f"API login failed: {exc}") from exc
 
-        if status >= 400:
-            response_status, response_message = _response_details(body)
-            _raise_for_maintenance(response_status, response_message)
-            _LOGGER.warning("API login failed for %s with HTTP status %s.", self.username, status)
-            raise LOGIN_ERRORS.get(status, UnknownAuthError)(
-                f"API login failed with HTTP status {status}. Server returned internal status code: {response_status} and message: {response_message}"
-            )
+            if status >= 400:
+                response_status, response_message = _response_details(body)
+                _raise_for_maintenance(response_status, response_message)
+                _LOGGER.warning("API login failed for %s with HTTP status %s.", self.username, status)
+                raise LOGIN_ERRORS.get(status, UnknownAuthError)(
+                    f"API login failed with HTTP status {status}. Server returned internal status code: {response_status} and message: {response_message}"
+                )
 
-        try:
-            response_data = json.loads(body)
-        except ValueError as exc:
-            _LOGGER.warning("API login failed for %s. Received HTML instead of JSON.", self.username)
-            raise WemPortalError("API login failed: received HTML instead of JSON (Possible rate limit or WAF block)") from exc
-        if not isinstance(response_data, dict):
-            raise WemPortalError("API login failed: unexpected JSON response")
-        _raise_for_maintenance(response_data.get("Status"), response_data.get("Message"))
-        if response_data.get("Status") != 0:
-            raise AuthError(f"Login failed: Server returned {response_data}")
+            try:
+                response_data = json.loads(body)
+            except ValueError as exc:
+                _LOGGER.warning("API login failed for %s. Received HTML instead of JSON.", self.username)
+                raise WemPortalError("API login failed: received HTML instead of JSON (Possible rate limit or WAF block)") from exc
+            if not isinstance(response_data, dict):
+                raise WemPortalError("API login failed: unexpected JSON response")
+            _raise_for_maintenance(response_data.get("Status"), response_data.get("Message"))
+            if response_data.get("Status") != 0:
+                raise AuthError(f"Login failed: Server returned {response_data}")
 
-        self.api_version = response_data.get("Version")
-        _LOGGER.debug("API login successful for %s", self.username)
-        self.valid_login = True
+            self.api_version = response_data.get("Version")
+            _LOGGER.debug("API login successful for %s", self.username)
+            self.valid_login = True
+            self._login_generation += 1
 
     async def make_api_call(self, url: str, headers=None, data=None, do_retry=True):
         """Send a request to the mobile API and return its JSON body."""
@@ -335,6 +341,7 @@ class WemPortalApi:
             await asyncio.sleep(1)  # Wait 1 sec between requests to be graceful to the API.
             status = None
             body = None
+            login_gen = self._login_generation
             _LOGGER.debug(
                 "Sending %s request to %s with headers: %s and data: %s",
                 method, url, request_headers, data,
@@ -360,9 +367,11 @@ class WemPortalApi:
                 is_auth_error = isinstance(exc, ExpiredSessionError) or status in (401, 403)
 
                 if is_auth_error and attempt < attempts - 1:
-                    _LOGGER.info("Session expired for %s. Re-authenticating...", url)
-                    await self.api_login()
-                    await asyncio.sleep(RELOGIN_DELAY)
+                    async with self._reauth_lock:
+                        if not (self.valid_login and self._login_generation != login_gen):
+                            _LOGGER.info("Session expired for %s. Re-authenticating...", url)
+                            await self.api_login()
+                            await asyncio.sleep(RELOGIN_DELAY)
                     continue  # Loop back around and retry
 
                 # Log in with a fresh session next cycle. A failing optional endpoint
@@ -483,7 +492,7 @@ class WemPortalApi:
                         },
                         do_retry=False,
                     )
-                except MaintenanceError:
+                except (MaintenanceError, AuthError):
                     raise
                 except WemPortalError as exc:
                     status = getattr(exc.__cause__, "status", None)
@@ -596,7 +605,7 @@ class WemPortalApi:
 
         try:
             await self.make_api_call(API_DATA_ACCESS_WRITE_URL, data=data)
-        except MaintenanceError:
+        except (MaintenanceError, AuthError):
             raise
         except Exception as exc:
             raise ParameterChangeError(
@@ -629,7 +638,12 @@ class WemPortalApi:
                     )
                     if not isinstance(status_response, dict):
                         raise WemPortalError("Unexpected device status response")
-                    conn_status = CONNECTION_STATUSES.get(status_response.get("ConnectionStatus", -1), "unknown")
+                    raw_conn_status = status_response.get("ConnectionStatus")
+                    if isinstance(raw_conn_status, int) and not isinstance(raw_conn_status, bool):
+                        self.data[device_id]["ConnectionStatus"] = raw_conn_status
+                        conn_status = CONNECTION_STATUSES.get(raw_conn_status, "unknown")
+                    else:
+                        conn_status = "unknown"
                     errors = status_response.get("Errors", [])
                     error_msg = ", ".join(str(e) for e in errors) if errors else "None"
 
@@ -654,22 +668,32 @@ class WemPortalApi:
                         continue
                     self._log_device_online(device_id)
 
-                except MaintenanceError:
+                except (MaintenanceError, AuthError):
                     raise
                 except Exception as exc:
                     self._log_request_failure(f"device status (device {device_id})", exc)
 
+                modules_payload = []
+                for module in (self.modules or {}).get(device_id, {}).values():
+                    params = [
+                        {"ParameterID": param_id}
+                        for param_id, param_data in (module.get("parameters") or {}).items()
+                        if not (
+                            isinstance(param_data, dict)
+                            and param_data.get("DataType") == WemDataType.PROGRAM
+                        )
+                    ]
+                    if params:
+                        modules_payload.append(
+                            {
+                                "ModuleIndex": module["Index"],
+                                "ModuleType": module["Type"],
+                                "Parameters": params,
+                            }
+                        )
                 data = {
                     "DeviceID": int(device_id),
-                    "Modules": [
-                        {
-                            "ModuleIndex": module["Index"],
-                            "ModuleType": module["Type"],
-                            "Parameters": [{"ParameterID": parameter} for parameter in module["parameters"]],
-                        }
-                        for module in (self.modules or {}).get(device_id, {}).values()
-                        if module.get("parameters")
-                    ],
+                    "Modules": modules_payload,
                 }
 
                 try:
@@ -695,7 +719,7 @@ class WemPortalApi:
                         freshness=freshness(self.api_stale_after),
                     )
                     self._log_request_success(f"parameter data (device {device_id})")
-                except MaintenanceError:
+                except (MaintenanceError, AuthError):
                     raise
                 except Exception as exc:
                     self._log_request_failure(f"parameter data (device {device_id})", exc)
@@ -706,7 +730,7 @@ class WemPortalApi:
                 if fetch_circuit_times:
                     fetched_any_circuit_times = True
                     await self.get_circuit_times(device_id)
-        except MaintenanceError:
+        except (MaintenanceError, AuthError):
             self.last_circuit_times_fetch = prev_circuit_times_fetch
             raise
 
@@ -722,7 +746,7 @@ class WemPortalApi:
             (module, param_id)
             for module in (self.modules or {}).get(device_id, {}).values()
             for param_id, param_data in module.get("parameters", {}).items()
-            if param_data.get("DataType") == 6  # WemDataType.PROGRAM
+            if param_data.get("DataType") == WemDataType.PROGRAM
         ]
         for module, param_id in programs:
             request = f"CircuitTimes for {param_id} (device {device_id})"
@@ -749,7 +773,7 @@ class WemPortalApi:
                 )
                 if not isinstance(schedule_resp, dict):
                     raise WemPortalError("Unexpected circuit times response")
-            except MaintenanceError:
+            except (MaintenanceError, AuthError):
                 raise
             except Exception as exc:
                 self._log_request_failure(request, exc)
@@ -763,7 +787,7 @@ class WemPortalApi:
                     "ParameterID": param_id,
                     "unit": None,
                     "IsWriteable": False,
-                    "DataType": 6,
+                    "DataType": WemDataType.PROGRAM,
                     "ModuleIndex": module["Index"],
                     "ModuleType": module["Type"],
                     "platform": "sensor",
@@ -844,7 +868,7 @@ class WemPortalApi:
                             **freshness(SLOW_STALE_AFTER),
                         )
 
-                    except MaintenanceError:
+                    except (MaintenanceError, AuthError):
                         raise
                     except Exception as exc:
                         if group_id in self.statistics_groups.get(device_id, set()):
@@ -852,7 +876,7 @@ class WemPortalApi:
                         else:
                             _LOGGER.debug("Failed to fetch %s: %s", request, exc)
 
-            except MaintenanceError:
+            except (MaintenanceError, AuthError):
                 self.last_statistics_fetch = prev_statistics_fetch
                 raise
             except Exception as exc:
@@ -886,7 +910,7 @@ class WemPortalApi:
                     resp = await self._read_statistics(
                         device_id, module_index, group_ids[0], do_retry=False
                     )
-                except MaintenanceError:
+                except (MaintenanceError, AuthError):
                     raise
                 except WemPortalError as exc:
                     _LOGGER.debug("Device module %s has no statistics: %s", module_index, exc)
@@ -902,7 +926,7 @@ class WemPortalApi:
                         resp = await self._read_statistics(
                             device_id, module_index, other_group_id, do_retry=False
                         )
-                    except MaintenanceError:
+                    except (MaintenanceError, AuthError):
                         raise
                     except WemPortalError as exc:
                         _LOGGER.debug(

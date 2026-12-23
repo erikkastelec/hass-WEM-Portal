@@ -10,14 +10,18 @@ import pytest
 from aiohttp import ClientSession
 from pytest_homeassistant.test_util.aiohttp import (
     AiohttpClientMocker,
+    AiohttpClientMockResponse,
 )
 
 from custom_components.wemportal.const import (
+    API_DATA_ACCESS_READ_URL,
     API_EVENT_TYPE_READ_URL,
     API_LOGIN_URL,
+    API_REFRESH_URL,
     SLOW_STALE_AFTER,
     SLOW_UPDATE_INTERVAL,
     STATISTICS_MODULE_PROBE_LIMIT,
+    WemDataType,
 )
 from custom_components.wemportal.exceptions import (
     AuthError,
@@ -1791,3 +1795,304 @@ async def test_slow_fetch_monotonic_and_slack(api: WemPortalApi) -> None:
     ):
         await api.get_statistics()
         assert mock_call.call_count == 2
+
+
+async def test_get_data_updates_connection_status_enables_metadata_recovery(
+    api: WemPortalApi,
+) -> None:
+    """Test get_data updates raw ConnectionStatus so _load_metadata recovers parameters."""
+    api.data = {"1234": {"ConnectionStatus": 50}}
+    api.modules = {"1234": {(1, 2): {"Index": 1, "Type": 2, "Name": "HZK"}}}
+    params_response = {"Parameters": [{"ParameterID": "Vorlauf", "DataType": 0}]}
+
+    with patch.object(
+        api,
+        "make_api_call",
+        side_effect=[STATUS_ONLINE, None, {"Modules": []}],
+    ):
+        await api.get_data(include_slow=False)
+
+    assert api.data["1234"]["ConnectionStatus"] == 0
+
+    with patch.object(
+        api, "make_api_call", return_value=params_response
+    ) as mock_call:
+        await api._load_metadata()
+
+    mock_call.assert_called_once()
+    assert mock_call.call_args.args[0] == API_EVENT_TYPE_READ_URL
+    assert api.modules["1234"][(1, 2)]["parameters"] == {
+        "Vorlauf": {"ParameterID": "Vorlauf", "DataType": 0}
+    }
+
+
+@pytest.mark.parametrize("invalid_status", [True, "0", None])
+async def test_get_data_invalid_connection_status_preserves_raw_status(
+    api: WemPortalApi, invalid_status: object
+) -> None:
+    """Test non-int or bool ConnectionStatus does not overwrite stored raw status."""
+    api.data = {"1234": {"ConnectionStatus": 50}}
+    api.modules = copy.deepcopy(MODULES)
+
+    with patch.object(
+        api, "make_api_call", return_value={"ConnectionStatus": invalid_status}
+    ):
+        await api.get_data(include_slow=False)
+
+    assert api.data["1234"]["ConnectionStatus"] == 50
+    assert api.data["1234"]["1234-ConnectionStatus"]["value"] == "unknown"
+
+
+async def test_get_data_excludes_program_parameters_from_refresh_and_read(
+    api: WemPortalApi,
+) -> None:
+    """Test PROGRAM parameters are excluded from DataAccess refresh/read payloads."""
+    api.data = {"1234": {}}
+    api.modules = {
+        "1234": {
+            (1, 2): {
+                "Index": 1,
+                "Type": 2,
+                "Name": "HZK",
+                "parameters": {
+                    "Vorlauf": {"ParameterID": "Vorlauf", "DataType": 0},
+                    "Heizprogramm1": {
+                        "ParameterID": "Heizprogramm1",
+                        "DataType": WemDataType.PROGRAM,
+                    },
+                },
+            },
+            (2, 2): {
+                "Index": 2,
+                "Type": 2,
+                "Name": "WW",
+                "parameters": {
+                    "Warmwasserprogramm": {
+                        "ParameterID": "Warmwasserprogramm",
+                        "DataType": WemDataType.PROGRAM,
+                    },
+                },
+            },
+        }
+    }
+    schedule = {"CircuitTimesDay": ["Mo"], "PossibleValues": [1]}
+
+    with (
+        patch.object(
+            api,
+            "make_api_call",
+            side_effect=[
+                STATUS_ONLINE,
+                None,
+                VALUES,
+                {"JobID": 42},
+                schedule,
+                {"JobID": 43},
+                schedule,
+            ],
+        ) as mock_call,
+        patch.object(api, "get_statistics"),
+    ):
+        await api.get_data(include_slow=True)
+
+    expected_payload = {
+        "DeviceID": 1234,
+        "Modules": [
+            {
+                "ModuleIndex": 1,
+                "ModuleType": 2,
+                "Parameters": [{"ParameterID": "Vorlauf"}],
+            }
+        ],
+    }
+    refresh_calls = [
+        call for call in mock_call.call_args_list if call.args[0] == API_REFRESH_URL
+    ]
+    read_calls = [
+        call
+        for call in mock_call.call_args_list
+        if call.args[0] == API_DATA_ACCESS_READ_URL
+    ]
+    assert len(refresh_calls) == 1
+    assert len(read_calls) == 1
+    assert refresh_calls[0].kwargs["data"] == expected_payload
+    assert read_calls[0].kwargs["data"] == expected_payload
+    assert api.data["1234"]["HZK-Vorlauf"]["value"] == 23.0
+    for key in ("HZK-Heizprogramm1", "WW-Warmwasserprogramm"):
+        assert api.data["1234"][key]["value"] == "Active"
+        assert api.data["1234"][key]["DataType"] == WemDataType.PROGRAM
+
+
+async def test_get_data_device_status_auth_error(api: WemPortalApi) -> None:
+    """Test AuthError on device status aborts immediately and restores timestamp."""
+    api.data = {"1234": {}}
+    api.modules = {"1234": {}}
+    api.last_circuit_times_fetch = 0.0
+
+    with (
+        patch.object(
+            api, "make_api_call", side_effect=AuthError("Invalid credentials")
+        ) as mock_call,
+        patch.object(api, "get_circuit_times") as mock_circuit_times,
+        patch.object(api, "get_statistics") as mock_statistics,
+        pytest.raises(AuthError),
+    ):
+        await api.get_data()
+
+    assert mock_call.call_count == 1
+    mock_circuit_times.assert_not_called()
+    mock_statistics.assert_not_called()
+    assert api.last_circuit_times_fetch == 0.0
+
+
+async def test_get_data_refresh_auth_error(api: WemPortalApi) -> None:
+    """Test AuthError on refresh propagates immediately and restores timestamp."""
+    api.data = {"1234": {}}
+    api.modules = {"1234": {}}
+    api.last_circuit_times_fetch = 0.0
+
+    with (
+        patch.object(
+            api,
+            "make_api_call",
+            side_effect=[{"ConnectionStatus": 0}, AuthError("Invalid credentials")],
+        ) as mock_call,
+        patch.object(api, "get_circuit_times") as mock_circuit_times,
+        patch.object(api, "get_statistics") as mock_statistics,
+        pytest.raises(AuthError),
+    ):
+        await api.get_data()
+
+    assert mock_call.call_count == 2
+    mock_circuit_times.assert_not_called()
+    mock_statistics.assert_not_called()
+    assert api.last_circuit_times_fetch == 0.0
+
+
+async def test_get_data_circuit_times_auth_error(api: WemPortalApi) -> None:
+    """Test AuthError in get_circuit_times propagates and restores timestamp."""
+    api.data = {"1234": {}}
+    api.modules = {"1234": {}}
+    api.last_circuit_times_fetch = 0.0
+
+    with (
+        patch.object(
+            api, "make_api_call", return_value={"ConnectionStatus": 0, "Modules": []}
+        ),
+        patch.object(
+            api, "get_circuit_times", side_effect=AuthError("Invalid credentials")
+        ),
+        patch.object(api, "get_statistics") as mock_statistics,
+        pytest.raises(AuthError),
+    ):
+        await api.get_data()
+
+    mock_statistics.assert_not_called()
+    assert api.last_circuit_times_fetch == 0.0
+
+
+async def test_auth_error_propagates_from_helpers(api: WemPortalApi) -> None:
+    """Test AuthError propagates directly from schedules, statistics, parameters, and writes."""
+    auth_error = AuthError("Invalid credentials")
+    api.data = {"1234": {"ConnectionStatus": 0}}
+    api.modules = {
+        "1234": {
+            (1, 2): {
+                "Index": 1,
+                "Type": 2,
+                "Name": "HK1",
+                "parameters": {"Heizprogramm1": {"DataType": WemDataType.PROGRAM}},
+            }
+        }
+    }
+    api.statistics_module_candidates = {"1234": [0]}
+
+    with (
+        patch.object(api, "make_api_call", side_effect=auth_error),
+        pytest.raises(AuthError),
+    ):
+        await api.get_circuit_times("1234")
+
+    api.last_statistics_fetch = 0.0
+    with (
+        patch.object(api, "make_api_call", side_effect=auth_error),
+        pytest.raises(AuthError),
+    ):
+        await api.get_statistics()
+    assert api.last_statistics_fetch == 0.0
+
+    # Inner group loop in get_statistics also restores last_statistics_fetch
+    api.statistics_modules = {"1234": 0}
+    refresh = {"GroupTypeDescriptions": [{"GroupType": 1, "Description": ""}]}
+    with (
+        patch.object(api, "make_api_call", side_effect=[refresh, auth_error]),
+        pytest.raises(AuthError),
+    ):
+        await api.get_statistics()
+    assert api.last_statistics_fetch == 0.0
+
+    api.statistics_modules = {}
+    with (
+        patch.object(api, "_read_statistics", side_effect=auth_error) as mock_read,
+        pytest.raises(AuthError),
+    ):
+        await api._find_statistics_module("1234", [1])
+    assert mock_read.call_count == 1
+
+    with (
+        patch.object(api, "make_api_call", side_effect=auth_error),
+        pytest.raises(AuthError) as exc_info,
+    ):
+        await api.change_value("1234", "Komfort", 1, 2, 21.0)
+    assert not isinstance(exc_info.value, ParameterChangeError)
+
+    api.modules = {"1234": {(1, 2): {"Index": 1, "Type": 2, "Name": "HK1"}}}
+    with (
+        patch.object(api, "make_api_call", side_effect=auth_error),
+        pytest.raises(AuthError),
+    ):
+        await api.get_parameters()
+
+
+async def test_concurrent_make_api_call_coalesces_reauth(
+    api: WemPortalApi, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test concurrent 401 responses trigger only one login and both retries succeed."""
+    authenticated = False
+    initial_calls = 0
+    login_calls = 0
+    both_in_flight = asyncio.Event()
+
+    async def handle_url(method, url, data):
+        nonlocal initial_calls
+        if not authenticated:
+            initial_calls += 1
+            if initial_calls == 2:
+                both_in_flight.set()
+            await both_in_flight.wait()
+            return AiohttpClientMockResponse(method, url, status=401)
+        return AiohttpClientMockResponse(method, url, status=200, json={"JobID": 42})
+
+    async def handle_login(method, url, data):
+        nonlocal authenticated, login_calls
+        login_calls += 1
+        authenticated = True
+        return AiohttpClientMockResponse(
+            method, url, status=200, json={"Status": 0, "Message": "OK", "Version": "1.0"}
+        )
+
+    aioclient_mock.post(URL, side_effect=handle_url)
+    aioclient_mock.post(API_LOGIN_URL, side_effect=handle_login)
+
+    results = await asyncio.wait_for(
+        asyncio.gather(
+            api.make_api_call(URL, data={"DeviceID": 1}),
+            api.make_api_call(URL, data={"DeviceID": 2}),
+        ),
+        timeout=5,
+    )
+
+    assert results == [{"JobID": 42}, {"JobID": 42}]
+    assert login_calls == 1
+    assert api.valid_login is True
+    assert api._login_generation == 1
