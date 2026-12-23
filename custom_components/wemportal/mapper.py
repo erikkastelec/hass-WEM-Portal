@@ -1,6 +1,7 @@
 """Data mapper for mapping API values to Home Assistant platforms."""
 
 from collections import defaultdict
+import math
 import re
 
 from .translations import friendly_name_mapper, translate
@@ -16,14 +17,22 @@ def _tokenize(text: str) -> set[str]:
 
 def sanitize_value(value_str):
     """Sanitize typical German strings or off states to numeric values."""
-    if value_str in ["off", "Aus", "Label ist null", "Label ist null ", "--"]:
-        return 0.0
-    if value_str in ["Ein"]:
-        return 1.0
-    try:
-        return float(value_str)
-    except ValueError:
+    if value_str is None or isinstance(value_str, bool):
         return value_str
+    if isinstance(value_str, str):
+        stripped = value_str.strip()
+        if stripped in ("off", "Aus", "Label ist null", "--"):
+            return 0.0
+        if stripped == "Ein":
+            return 1.0
+        try:
+            num = float(stripped.replace(",", "."))
+            return num if math.isfinite(num) else value_str
+        except ValueError:
+            return value_str
+    if isinstance(value_str, (int, float)):
+        return float(value_str) if math.isfinite(value_str) else value_str
+    return value_str
 
 
 def get_min_max(param_id: str, data_type: int, min_val, max_val) -> tuple[float, float]:
@@ -65,39 +74,64 @@ class WemPortalDataMapper:
         """
         if freshness is None:
             freshness = {}
+        if not isinstance(values_json, dict):
+            return
+
         icon_mapper = defaultdict(lambda: "mdi:flash")
         icon_mapper["°C"] = "mdi:thermometer"
 
-        parsed_sensors = {}
+        device_modules = (modules_dict or {}).get(device_id) or {}
+        api_data.setdefault(device_id, {})
 
-        for module in values_json.get("Modules", []):
+        parsed_sensors = {}
+        mapped_writeable_keys: set[str] = set()
+
+        for module in values_json.get("Modules") or []:
+            if (
+                not isinstance(module, dict)
+                or "ModuleIndex" not in module
+                or "ModuleType" not in module
+            ):
+                continue
             module_tuple = (module["ModuleIndex"], module["ModuleType"])
-            if module_tuple not in modules_dict[device_id]:
+            if module_tuple not in device_modules:
                 continue
 
-            device_module = modules_dict[device_id][module_tuple]
+            device_module = device_modules[module_tuple]
+            device_params = device_module.get("parameters") or {}
 
-            for value in module.get("Values", []):
+            for value in module.get("Values") or []:
+                if not isinstance(value, dict) or "ParameterID" not in value:
+                    continue
                 param_id = value["ParameterID"]
-                if param_id not in device_module["parameters"]:
+                if param_id not in device_params:
                     continue
 
-                parameter = device_module["parameters"][param_id]
+                parameter = device_params[param_id]
+                data_type = parameter.get("DataType")
+                if data_type == WemDataType.PROGRAM:
+                    continue
+
                 name = f"{device_module['Name']}-{parameter['ParameterID']}"
 
                 numeric_val = value.get("NumericValue")
-                string_val = value.get("StringValue", "")
+                string_val = value.get("StringValue")
+                if string_val is None:
+                    string_val = ""
 
                 final_value = numeric_val if numeric_val is not None else string_val
 
-                if parameter.get("EnumValues"):
+                enum_values = [
+                    x
+                    for x in (parameter.get("EnumValues") or [])
+                    if isinstance(x, dict) and "Value" in x and "Name" in x
+                ]
+                if enum_values:
                     final_value = sanitize_value(string_val)
-                else:
-                    if isinstance(final_value, str):
-                        final_value = sanitize_value(final_value)
+                elif isinstance(final_value, str):
+                    final_value = sanitize_value(final_value)
 
                 is_writeable = parameter.get("IsWriteable", False)
-                data_type = parameter.get("DataType")
 
                 translated_name = translate(
                     language,
@@ -152,13 +186,16 @@ class WemPortalDataMapper:
                             "max_value": max_val,
                             "step": 0.5 if data_type == WemDataType.NUMBER_STEP_HALF else 1,
                         }
+                        mapped_writeable_keys.add(name)
                     elif data_type == WemDataType.SELECT:
-                        api_data[device_id][name] = {
-                            **common_attrs,
-                            "platform": "select",
-                            "options": [x["Value"] for x in parameter.get("EnumValues", [])],
-                            "optionsNames": [x["Name"] for x in parameter.get("EnumValues", [])],
-                        }
+                        if enum_values:
+                            api_data[device_id][name] = {
+                                **common_attrs,
+                                "platform": "select",
+                                "options": [x["Value"] for x in enum_values],
+                                "optionsNames": [x["Name"] for x in enum_values],
+                            }
+                            mapped_writeable_keys.add(name)
                     elif data_type == WemDataType.SWITCH:
                         if isinstance(final_value, str) and final_value.startswith("{"):
                             pass  # It's a JSON schedule, fallback to sensor
@@ -167,6 +204,7 @@ class WemPortalDataMapper:
                                 **common_attrs,
                                 "platform": "switch",
                             }
+                            mapped_writeable_keys.add(name)
                         else:
                             api_data[device_id][name] = {
                                 **common_attrs,
@@ -175,10 +213,11 @@ class WemPortalDataMapper:
                                 "max_value": max_val,
                                 "step": 1,
                             }
+                            mapped_writeable_keys.add(name)
 
         # Process read-only sensors and fallback for unknown writeable datatypes
         for key, sensor in parsed_sensors.items():
-            if not sensor["IsWriteable"] or key not in api_data.get(device_id, {}):
+            if key not in mapped_writeable_keys:
                 if mode == "both" and len(api_data) < 2:
                     param_id = sensor["ParameterID"]
                     if param_id not in scraping_mapper:

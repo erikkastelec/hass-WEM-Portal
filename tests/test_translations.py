@@ -13,6 +13,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.wemportal.config_flow import DATA_SCHEMA
 from custom_components.wemportal.const import DOMAIN
+from custom_components.wemportal.translations import friendly_name_mapper, translate
 
 INTEGRATION_DIR = Path(__file__).resolve().parent.parent / "custom_components" / DOMAIN
 STRINGS_PATH = INTEGRATION_DIR / "strings.json"
@@ -144,3 +145,43 @@ async def test_hass_async_get_translations(hass: HomeAssistant, lang: str) -> No
     assert options_translations
     for key, expected_value in options_expected.items():
         assert options_translations.get(key) == expected_value
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("Modulation", "Modulation"),
+        ("Compressor", "Compressor"),
+        ("compresso", "Compressor"),
+        ("Heizung", "Heating"),
+        ("Kühlung", "Cooling"),
+        ("Heizprogramm1", "Heating Program 1"),
+        ("Anlagenstatus", "System Status"),
+        ("Montag", "Montag"),
+        ("Month", "Month"),
+        ("Months", "Month"),
+        ("Kalender", "Kalender"),
+        ("Stromtarif", "Stromtarif"),
+        ("party_ende", "Party End"),
+        ("odu_temp", "Outdoor Unit Temp"),
+        ("1_wez", "1st Heat Generator"),
+        ("1.wez", "1st Heat Generator"),
+        ("2_wez", "2nd Heat Generator"),
+        ("2.wez", "2nd Heat Generator"),
+        ("Heizkreis", "Heating Circuit"),
+        ("Vorlauftemperatur", "Flow Temperature"),
+        ("el. leistung", "Electrical Output"),
+        ("el.energie", "Electrical Energy"),
+    ],
+)
+def test_translate_en_boundaries_and_compounds(source: str, expected: str) -> None:
+    """Test translate('en', ...) respects word boundaries and longest compound matches."""
+    assert translate("en", source) == expected
+
+
+def test_translate_diesel_and_de_passthrough() -> None:
+    """Test 'el.' does not match inside 'diesel.x' and language='de' passes through."""
+    assert "Electrical" not in translate("en", "diesel.x")
+    assert translate("de", "Heizkreis_Vorlauftemperatur") == "Heizkreis Vorlauftemperatur"
+    assert translate("de", "Modulation") == "Modulation"
+    assert translate("en", friendly_name_mapper("WW-Push")) == "Hot Water Push"

@@ -1,7 +1,15 @@
 """Test the WEM Portal data mapper."""
 
+import math
+
+import pytest
+
 from custom_components.wemportal.const import WemDataType
-from custom_components.wemportal.mapper import WemPortalDataMapper, _tokenize
+from custom_components.wemportal.mapper import (
+    WemPortalDataMapper,
+    _tokenize,
+    sanitize_value,
+)
 
 
 def _make_inputs(
@@ -472,3 +480,254 @@ def test_both_mode_casefolded_scraped_ids_german_language() -> None:
     assert api_data[device_id]["anlage-aussentemperatur"]["value"] == 6.5
     assert api_data[device_id]["warmwasser-ww-push"]["value"] == 1.0
     assert api_data[device_id]["wärmeerzeuger-leistung"]["value"] == 55.0
+
+
+def test_sanitize_value_hardened() -> None:
+    """Test sanitize_value handles None, bools, German decimals, sentinels, and non-finite floats."""
+    assert sanitize_value(None) is None
+    assert sanitize_value(True) is True
+    assert sanitize_value(False) is False
+    assert sanitize_value("21,5") == 21.5
+    assert sanitize_value(" 19,25 ") == 19.25
+    assert sanitize_value("NaN") == "NaN"
+    assert sanitize_value("inf") == "inf"
+    assert sanitize_value("-inf") == "-inf"
+    assert sanitize_value("Label ist null ") == 0.0
+    assert sanitize_value("off") == 0.0
+    assert sanitize_value("Aus") == 0.0
+    assert sanitize_value("--") == 0.0
+    assert sanitize_value("Ein") == 1.0
+    assert sanitize_value(42) == 42.0
+    inf = float("inf")
+    assert sanitize_value(inf) == inf
+    nan = float("nan")
+    assert math.isnan(sanitize_value(nan))
+
+
+def test_process_api_values_null_safety_and_empty_enum_select() -> None:
+    """Test process_api_values safely handles null/missing JSON fields and empty-enum SELECT."""
+    device_id = "12345"
+
+    # Modules: null and non-dict values_json
+    api_data: dict = {}
+    WemPortalDataMapper.process_api_values(
+        device_id=device_id,
+        values_json={"Modules": None},
+        modules_dict=None,
+        language="en",
+        scraping_mapper={},
+        mode="api",
+        api_data=api_data,
+    )
+    assert api_data == {device_id: {}}
+
+    WemPortalDataMapper.process_api_values(
+        device_id=device_id,
+        values_json=None,  # type: ignore[arg-type]
+        modules_dict={},
+        language="en",
+        scraping_mapper={},
+        mode="api",
+        api_data=api_data,
+    )
+    assert api_data == {device_id: {}}
+
+    # Module missing "parameters" key, Values: null, malformed entries
+    modules_dict = {
+        device_id: {
+            (0, 1): {"Name": "NoParams"},
+            (1, 1): {
+                "Name": "Heizkreis",
+                "parameters": {
+                    "EmptySelect": {
+                        "ParameterID": "EmptySelect",
+                        "IsWriteable": True,
+                        "DataType": WemDataType.SELECT,
+                        "EnumValues": [],
+                    },
+                    "NullSelect": {
+                        "ParameterID": "NullSelect",
+                        "IsWriteable": True,
+                        "DataType": WemDataType.SELECT,
+                        "EnumValues": None,
+                    },
+                    "NullString": {
+                        "ParameterID": "NullString",
+                        "IsWriteable": True,
+                        "DataType": WemDataType.SELECT,
+                        "EnumValues": [
+                            "bad-entry",
+                            {"Value": 0},
+                            {"Value": 1, "Name": "On"},
+                        ],
+                    },
+                },
+            },
+        }
+    }
+    values_json = {
+        "Modules": [
+            "not-a-dict",
+            {"ModuleIndex": 0},
+            {"ModuleIndex": 0, "ModuleType": 1, "Values": None},
+            {
+                "ModuleIndex": 0,
+                "ModuleType": 1,
+                "Values": [{"ParameterID": "Anything", "NumericValue": 1}],
+            },
+            {
+                "ModuleIndex": 1,
+                "ModuleType": 1,
+                "Values": [
+                    "bad-value",
+                    {"NumericValue": 5},
+                    {"ParameterID": "EmptySelect", "StringValue": "1", "Unit": None},
+                    {"ParameterID": "NullSelect", "StringValue": None, "Unit": None},
+                    {"ParameterID": "NullString", "StringValue": None, "Unit": None},
+                ],
+            },
+        ]
+    }
+
+    WemPortalDataMapper.process_api_values(
+        device_id=device_id,
+        values_json=values_json,
+        modules_dict=modules_dict,
+        language="en",
+        scraping_mapper={},
+        mode="api",
+        api_data=api_data,
+        freshness={"updated_at": 10.0, "stale_after": 900},
+    )
+
+    device_data = api_data[device_id]
+    assert device_data["Heizkreis-EmptySelect"]["platform"] == "sensor"
+    assert device_data["Heizkreis-EmptySelect"]["value"] == 1.0
+    assert device_data["Heizkreis-NullSelect"]["platform"] == "sensor"
+    assert device_data["Heizkreis-NullSelect"]["value"] == ""
+    assert device_data["Heizkreis-NullString"]["platform"] == "select"
+    assert device_data["Heizkreis-NullString"]["options"] == [1]
+    assert device_data["Heizkreis-NullString"]["optionsNames"] == ["On"]
+    assert device_data["Heizkreis-NullString"]["value"] == ""
+
+
+@pytest.mark.parametrize("mode", ["api", "both"])
+def test_writeable_fallback_sensors_refresh_on_poll_2(mode: str) -> None:
+    """Test JSON schedule and unknown writeable DataType update value and updated_at on Poll 2."""
+    parameters = [
+        {
+            "ParameterID": "Schedule",
+            "IsWriteable": True,
+            "DataType": WemDataType.SWITCH,
+        },
+        {
+            "ParameterID": "UnknownWriteable",
+            "IsWriteable": True,
+            "DataType": 99,
+        },
+    ]
+    device_id, values_poll1, modules_dict = _make_inputs(
+        "Heizkreis",
+        parameters,
+        [
+            {"ParameterID": "Schedule", "StringValue": '{"mon": []}', "Unit": None},
+            {"ParameterID": "UnknownWriteable", "NumericValue": 1, "Unit": None},
+        ],
+    )
+    _, values_poll2, _ = _make_inputs(
+        "Heizkreis",
+        parameters,
+        [
+            {
+                "ParameterID": "Schedule",
+                "StringValue": '{"mon": [{"start": 6}]}',
+                "Unit": None,
+            },
+            {"ParameterID": "UnknownWriteable", "NumericValue": 2, "Unit": None},
+        ],
+    )
+    api_data: dict = {device_id: {}}
+    scraping_mapper: dict = {}
+
+    WemPortalDataMapper.process_api_values(
+        device_id=device_id,
+        values_json=values_poll1,
+        modules_dict=modules_dict,
+        language="en",
+        scraping_mapper=scraping_mapper,
+        mode=mode,
+        api_data=api_data,
+        freshness={"updated_at": 1.0, "stale_after": 900},
+    )
+    assert api_data[device_id]["Heizkreis-Schedule"]["platform"] == "sensor"
+    assert api_data[device_id]["Heizkreis-Schedule"]["value"] == '{"mon": []}'
+    assert api_data[device_id]["Heizkreis-Schedule"]["updated_at"] == 1.0
+    assert api_data[device_id]["Heizkreis-UnknownWriteable"]["platform"] == "sensor"
+    assert api_data[device_id]["Heizkreis-UnknownWriteable"]["value"] == 1
+    assert api_data[device_id]["Heizkreis-UnknownWriteable"]["updated_at"] == 1.0
+
+    WemPortalDataMapper.process_api_values(
+        device_id=device_id,
+        values_json=values_poll2,
+        modules_dict=modules_dict,
+        language="en",
+        scraping_mapper=scraping_mapper,
+        mode=mode,
+        api_data=api_data,
+        freshness={"updated_at": 2.0, "stale_after": 900},
+    )
+    assert api_data[device_id]["Heizkreis-Schedule"]["value"] == '{"mon": [{"start": 6}]}'
+    assert api_data[device_id]["Heizkreis-Schedule"]["updated_at"] == 2.0
+    assert api_data[device_id]["Heizkreis-UnknownWriteable"]["value"] == 2
+    assert api_data[device_id]["Heizkreis-UnknownWriteable"]["updated_at"] == 2.0
+
+
+def test_program_datatype_does_not_overwrite_circuit_times_schedule() -> None:
+    """Test WemDataType.PROGRAM in values_json does not overwrite existing schedule data."""
+    parameters = [
+        {
+            "ParameterID": "Heizprogramm1",
+            "IsWriteable": True,
+            "DataType": WemDataType.PROGRAM,
+        },
+        {
+            "ParameterID": "Aussentemperatur",
+            "IsWriteable": False,
+            "DataType": WemDataType.NUMBER_STEP_HALF,
+        },
+    ]
+    values = [
+        {"ParameterID": "Heizprogramm1", "StringValue": "overwrite-me", "Unit": None},
+        {"ParameterID": "Aussentemperatur", "NumericValue": 9.5, "Unit": "°C"},
+    ]
+    device_id, values_json, modules_dict = _make_inputs(
+        "Heizkreis", parameters, values
+    )
+    existing_schedule = {
+        "friendlyName": "Heizkreis Heating Program 1",
+        "ParameterID": "Heizprogramm1",
+        "platform": "sensor",
+        "value": "Active",
+        "CircuitTimesDay": [{"Day": "Mon", "Intervals": []}],
+        "PossibleValues": ["Active", "Standby"],
+        "updated_at": 100.0,
+    }
+    api_data: dict = {
+        device_id: {
+            "Heizkreis-Heizprogramm1": dict(existing_schedule),
+        }
+    }
+
+    WemPortalDataMapper.process_api_values(
+        device_id=device_id,
+        values_json=values_json,
+        modules_dict=modules_dict,
+        language="en",
+        scraping_mapper={},
+        mode="api",
+        api_data=api_data,
+        freshness={"updated_at": 200.0, "stale_after": 900},
+    )
+
+    assert api_data[device_id]["Heizkreis-Heizprogramm1"] == existing_schedule
+    assert api_data[device_id]["Heizkreis-Aussentemperatur"]["value"] == 9.5
