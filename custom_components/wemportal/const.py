@@ -22,6 +22,7 @@ CONF_LANGUAGE: Final = "language"
 CONF_MODE: Final = "mode"
 DEFAULT_MODE: Final = "api"
 AVAILABLE_MODES: Final = ["api", "web", "both"]
+AVAILABLE_LANGUAGES: Final = ("en", "de")
 PLATFORMS = ["number", "select", "sensor", "switch"]
 REFRESH_WAIT_TIME: Final = 360
 # Schedules and statistics rarely change, so they are fetched less often than values

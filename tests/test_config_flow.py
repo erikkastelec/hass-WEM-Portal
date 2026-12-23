@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.const import CONF_USERNAME, CONF_PASSWORD
+from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant.common import MockConfigEntry
@@ -12,6 +12,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.wemportal.const import (
     CONF_LANGUAGE,
     CONF_MODE,
+    CONF_SCAN_INTERVAL_API,
     DEFAULT_CONF_LANGUAGE_VALUE,
     DOMAIN,
 )
@@ -224,15 +225,21 @@ async def test_options_flow_rejects_invalid_language(hass: HomeAssistant) -> Non
         )
 
 
-async def test_options_flow_legacy_invalid_language_defaults_to_en(
+async def test_options_flow_preserves_existing_options_on_empty_submit(
     hass: HomeAssistant,
 ) -> None:
-    """Test options flow falls back to 'en' when stored language is invalid."""
+    """Test options flow preserves 'de' and all sibling options on empty submit."""
+    options = {
+        CONF_LANGUAGE: "de",
+        CONF_MODE: "web",
+        CONF_SCAN_INTERVAL: 900,
+        CONF_SCAN_INTERVAL_API: 120,
+    }
     entry = MockConfigEntry(
         domain=DOMAIN,
         version=2,
         data={CONF_USERNAME: "test-username", CONF_PASSWORD: "test-password"},
-        options={CONF_LANGUAGE: "fr", CONF_MODE: "api"},
+        options=options,
     )
     entry.add_to_hass(hass)
 
@@ -245,4 +252,40 @@ async def test_options_flow_legacy_invalid_language_defaults_to_en(
         user_input={},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["data"][CONF_LANGUAGE] == DEFAULT_CONF_LANGUAGE_VALUE
+    assert result["data"] == options
+
+
+@pytest.mark.parametrize(
+    ("stored_language", "expected_language"),
+    [
+        ("fr", DEFAULT_CONF_LANGUAGE_VALUE),
+        ("", DEFAULT_CONF_LANGUAGE_VALUE),
+        (None, DEFAULT_CONF_LANGUAGE_VALUE),
+        ("DE", "de"),
+        ("de ", "de"),
+    ],
+)
+async def test_options_flow_legacy_language_normalization(
+    hass: HomeAssistant,
+    stored_language: str | None,
+    expected_language: str,
+) -> None:
+    """Test options flow normalizes legacy language values and falls back to 'en'."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={CONF_USERNAME: "test-username", CONF_PASSWORD: "test-password"},
+        options={CONF_LANGUAGE: stored_language, CONF_MODE: "api"},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_LANGUAGE] == expected_language

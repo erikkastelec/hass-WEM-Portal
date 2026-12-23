@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any, Final, override
+from typing import Any, override
 
 import homeassistant.helpers.config_validation as config_validation
 import voluptuous as vol
@@ -19,6 +19,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .const import (
+    AVAILABLE_LANGUAGES,
     AVAILABLE_MODES,
     CONF_LANGUAGE,
     CONF_MODE,
@@ -32,8 +33,6 @@ from .scraper import WemPortalScraper
 from .wemportalapi import WemPortalApi
 
 _LOGGER = logging.getLogger(__name__)
-
-AVAILABLE_LANGUAGES: Final = ["en", "de"]
 
 DATA_SCHEMA = vol.Schema(
     {
@@ -172,8 +171,13 @@ class WemportalOptionsFlow(OptionsFlow):
         """Manage the options."""
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
-        current_language = self.config_entry.options.get(
+        raw_language = self.config_entry.options.get(
             CONF_LANGUAGE, DEFAULT_CONF_LANGUAGE_VALUE
+        )
+        current_language = (
+            raw_language.strip().lower()
+            if isinstance(raw_language, str)
+            else DEFAULT_CONF_LANGUAGE_VALUE
         )
         if current_language not in AVAILABLE_LANGUAGES:
             current_language = DEFAULT_CONF_LANGUAGE_VALUE
@@ -191,11 +195,10 @@ class WemportalOptionsFlow(OptionsFlow):
                             CONF_SCAN_INTERVAL_API, 300
                         ),
                     ): config_validation.positive_int,
-                    vol.Optional(
+                    vol.Required(
                         CONF_LANGUAGE,
                         default=current_language,
                     ): vol.In(AVAILABLE_LANGUAGES),
-                    
                     vol.Optional(
                         CONF_MODE, default=self.config_entry.options.get(CONF_MODE, DEFAULT_MODE)
                         ): vol.In(AVAILABLE_MODES),
