@@ -167,6 +167,9 @@ async def test_setup_zero_devices(
     [
         pytest.param(None, id="none"),
         pytest.param({}, id="empty"),
+        pytest.param("invalid", id="top_level_str"),
+        pytest.param(["1234"], id="top_level_list"),
+        pytest.param(123, id="top_level_int"),
         pytest.param({DEVICE_ID: None}, id="device_none"),
         pytest.param({DEVICE_ID: "invalid"}, id="device_non_dict"),
     ],
@@ -180,4 +183,92 @@ async def test_migrate_unique_ids_empty_or_invalid_data(
     mock_coordinator = MagicMock(data=data)
     mock_coordinator.async_refresh = AsyncMock()
     await migrate_unique_ids(hass, mock_config_entry, mock_coordinator)
+    mock_coordinator.async_refresh.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "first_device_data",
+    [
+        pytest.param(None, id="first_device_none"),
+        pytest.param({}, id="first_device_empty"),
+    ],
+)
+async def test_migrate_unique_ids_skips_invalid_entries_and_migrates_all_devices(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    first_device_data: Any,
+) -> None:
+    """Test migrate_unique_ids skips invalid siblings, migrates device #2, and does not refresh."""
+    mock_config_entry.add_to_hass(hass)
+    entity_reg = er.async_get(hass)
+    second_device_id = "5678"
+    old_id = f"{second_device_id}-FlowTemp"
+    expected_new_id = f"{mock_config_entry.entry_id}:{second_device_id}:FlowTemp"
+    entry = entity_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        old_id,
+        config_entry=mock_config_entry,
+    )
+
+    mock_coordinator = MagicMock(
+        data={
+            DEVICE_ID: first_device_data,
+            second_device_id: {
+                "ConnectionStatus": 0,
+                "bad_none": None,
+                "bad_str": "oops",
+                "FlowTemp": {
+                    "friendlyName": "Flow Temperature",
+                    "ParameterID": "Vorlauftemperatur",
+                    "platform": None,
+                },
+            },
+        }
+    )
+    mock_coordinator.async_refresh = AsyncMock()
+
+    await migrate_unique_ids(hass, mock_config_entry, mock_coordinator)
+
+    assert entity_reg.async_get(entry.entity_id).unique_id == expected_new_id
+    assert entity_reg.async_get_entity_id("sensor", DOMAIN, old_id) is None
+    mock_coordinator.async_refresh.assert_not_called()
+
+
+async def test_migrate_unique_ids_skips_invalid_siblings_on_first_device(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test migrate_unique_ids skips non-dict siblings while migrating a valid entity on device #1."""
+    mock_config_entry.add_to_hass(hass)
+    entity_reg = er.async_get(hass)
+    old_id = "OutsideTemp"
+    expected_new_id = f"{mock_config_entry.entry_id}:{DEVICE_ID}:OutsideTemp"
+    entry = entity_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        old_id,
+        config_entry=mock_config_entry,
+    )
+
+    mock_coordinator = MagicMock(
+        data={
+            DEVICE_ID: {
+                "ConnectionStatus": 0,
+                "bad_none": None,
+                "bad_str": "oops",
+                "OutsideTemp": {
+                    "friendlyName": "Outside Temperature",
+                    "ParameterID": "Aussentemperatur",
+                    "platform": "sensor",
+                },
+            }
+        }
+    )
+    mock_coordinator.async_refresh = AsyncMock()
+
+    await migrate_unique_ids(hass, mock_config_entry, mock_coordinator)
+
+    assert entity_reg.async_get(entry.entity_id).unique_id == expected_new_id
+    assert entity_reg.async_get_entity_id("sensor", DOMAIN, old_id) is None
     mock_coordinator.async_refresh.assert_not_called()

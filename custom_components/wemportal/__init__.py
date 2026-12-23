@@ -32,72 +32,68 @@ def get_wemportal_unique_id(config_entry_id: str, device_id: str, name: str):
 async def migrate_unique_ids(
     hass: HomeAssistant, config_entry: ConfigEntry, coordinator
 ):
-    if not coordinator.data:
+    if not isinstance(coordinator.data, dict) or not coordinator.data:
         return
 
     er = entity_registry.async_get(hass)
-    # Do migration for first device if we have multiple
-    device_id = next(iter(coordinator.data))
-    data = coordinator.data[device_id]
-    if not isinstance(data, dict):
-        return
-
-    change = False
-    for unique_id, values in data.items():
-        if not isinstance(values, dict):
+    for idx, (device_id, data) in enumerate(coordinator.data.items()):
+        if not isinstance(data, dict):
             continue
-            
-        new_id = get_wemportal_unique_id(config_entry.entry_id, device_id, unique_id)
-        
-        # Build a list of possible old unique_ids
-        friendly_name = values.get("friendlyName", "")
-        platform = values.get("platform", "sensor")
-        
-        possible_old_ids = []
-        if unique_id != "ConnectionStatus":
-            possible_old_ids.append(unique_id)
-            possible_old_ids.append(f"{device_id}-{unique_id}")
-            
-        if friendly_name:
-            possible_old_ids.append(friendly_name)
-            possible_old_ids.append(f"{device_id}-{friendly_name}")
-            possible_old_ids.append(get_wemportal_unique_id(config_entry.entry_id, device_id, friendly_name))
-            
-        parameter_id = values.get("ParameterID")
-        if parameter_id:
-            possible_old_ids.append(parameter_id)
-            possible_old_ids.append(f"{device_id}-{parameter_id}")
-            possible_old_ids.append(get_wemportal_unique_id(config_entry.entry_id, device_id, parameter_id))
-            
-        # Try to find an entity under any of these old ids
-        for old_id in possible_old_ids:
-            if not old_id:
-                continue
-            name_id = er.async_get_entity_id(platform, DOMAIN, old_id)
-            if name_id is not None:
-                new_entity_id = er.async_get_entity_id(platform, DOMAIN, new_id)
-                if new_entity_id is not None and new_entity_id != name_id:
-                    _LOGGER.info(
-                        "Found entity with old id and an entity with a new unique_id. Preserving old entity..."
-                    )
-                    er.async_remove(new_entity_id)
-                    
-                if old_id != new_id:
-                    _LOGGER.info(
-                        "Migrating entity %s from old id %s to new unique_id %s",
-                        name_id,
-                        old_id,
-                        new_id,
-                    )
-                    er.async_update_entity(
-                        name_id,
-                        new_unique_id=new_id,
-                    )
-                    change = True
-                break
 
-    if change:
-        await coordinator.async_refresh()
+        for unique_id, values in data.items():
+            if not isinstance(values, dict):
+                continue
+
+            new_id = get_wemportal_unique_id(config_entry.entry_id, device_id, unique_id)
+
+            # Build a list of possible old unique_ids
+            friendly_name = values.get("friendlyName", "")
+            platform = values.get("platform") or "sensor"
+
+            possible_old_ids = []
+            if unique_id != "ConnectionStatus":
+                if idx == 0:
+                    possible_old_ids.append(unique_id)
+                possible_old_ids.append(f"{device_id}-{unique_id}")
+
+            if friendly_name:
+                if idx == 0:
+                    possible_old_ids.append(friendly_name)
+                possible_old_ids.append(f"{device_id}-{friendly_name}")
+                possible_old_ids.append(get_wemportal_unique_id(config_entry.entry_id, device_id, friendly_name))
+
+            parameter_id = values.get("ParameterID")
+            if parameter_id:
+                if idx == 0:
+                    possible_old_ids.append(parameter_id)
+                possible_old_ids.append(f"{device_id}-{parameter_id}")
+                possible_old_ids.append(get_wemportal_unique_id(config_entry.entry_id, device_id, parameter_id))
+
+            # Try to find an entity under any of these old ids
+            for old_id in possible_old_ids:
+                if not old_id:
+                    continue
+                name_id = er.async_get_entity_id(platform, DOMAIN, old_id)
+                if name_id is not None:
+                    new_entity_id = er.async_get_entity_id(platform, DOMAIN, new_id)
+                    if new_entity_id is not None and new_entity_id != name_id:
+                        _LOGGER.info(
+                            "Found entity with old id and an entity with a new unique_id. Preserving old entity..."
+                        )
+                        er.async_remove(new_entity_id)
+
+                    if old_id != new_id:
+                        _LOGGER.info(
+                            "Migrating entity %s from old id %s to new unique_id %s",
+                            name_id,
+                            old_id,
+                            new_id,
+                        )
+                        er.async_update_entity(
+                            name_id,
+                            new_unique_id=new_id,
+                        )
+                    break
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: WemPortalConfigEntry) -> bool:
@@ -143,8 +139,6 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
 
 async def _async_entry_updated(hass: HomeAssistant, config_entry: WemPortalConfigEntry) -> None:
     """Handle entry updates."""
-    _LOGGER.info("Migrating entity names for wemportal because of config entry update")
-    await migrate_unique_ids(hass, config_entry, config_entry.runtime_data.coordinator)
     await hass.config_entries.async_reload(config_entry.entry_id)
 
 
