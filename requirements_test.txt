@@ -1,4 +1,6 @@
 pytest-homeassistant==2026.12.3
+# pytest-homeassistant 2026.12.3 patches habluetooth.util.recover_adapter, removed in habluetooth 10
+habluetooth<10
 curl_cffi>=0.15.0
 lxml>=4.9.0
 rapidfuzz>=3.0.0
