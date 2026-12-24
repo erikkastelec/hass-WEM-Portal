@@ -174,11 +174,79 @@ async def test_sensor_malformed_coordinator_data(
 
 
 @pytest.mark.parametrize(
+    ("raw_value", "expected_state", "expect_raw_json"),
+    [
+        pytest.param(
+            '{"MO-1":"12:30-17:30","zone":"WW"}',
+            "Programmed",
+            True,
+            id="json_schedule_empty_unit",
+        ),
+        pytest.param(
+            "Automatik",
+            "Automatik",
+            False,
+            id="status_text_empty_unit",
+        ),
+    ],
+)
+async def test_sensor_empty_unit_non_numeric_values(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+    raw_value: str,
+    expected_state: str,
+    expect_raw_json: bool,
+) -> None:
+    """Test real WEM Portal unit='' non-numeric/JSON sensors are not treated as numeric."""
+    data = load_json_object_fixture("api_data.json")
+    data[DEVICE_ID][SENSOR_KEY]["unit"] = ""
+    data[DEVICE_ID][SENSOR_KEY]["value"] = raw_value
+    mock_wemportal_api.fetch_data.return_value = data
+    mock_config_entry.add_to_hass(hass)
+
+    with caplog.at_level(logging.WARNING, logger="custom_components.wemportal"):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        entity_id = er.async_get(hass).async_get_entity_id(
+            "sensor", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SENSOR_KEY}"
+        )
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == expected_state
+        entity = _get_sensor_entity(hass, entity_id)
+        assert entity.native_unit_of_measurement is None
+        if expect_raw_json:
+            assert state.attributes["Raw_JSON"] == raw_value
+        else:
+            assert "Raw_JSON" not in state.attributes
+
+        # Repeat via coordinator update to verify Poll 2+ stays clean and non-numeric
+        updated_data = load_json_object_fixture("api_data.json")
+        updated_data[DEVICE_ID][SENSOR_KEY]["unit"] = ""
+        updated_data[DEVICE_ID][SENSOR_KEY]["value"] = raw_value
+        coordinator = mock_config_entry.runtime_data.coordinator
+        coordinator.data = updated_data
+        coordinator.async_update_listeners()
+        await hass.async_block_till_done()
+
+    state = hass.states.get(entity_id)
+    assert state.state == expected_state
+    assert entity.native_unit_of_measurement is None
+    assert not [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.WARNING
+        and "Invalid" in r.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
     "initial_value",
     [
         pytest.param(None, id="none"),
-        pytest.param("abc", id="str"),
-        pytest.param(True, id="bool_true"),
         pytest.param(float("nan"), id="nan"),
         pytest.param(float("inf"), id="inf"),
     ],
@@ -189,7 +257,7 @@ async def test_sensor_unitless_counter_initial_invalid_recovers(
     mock_wemportal_api: MagicMock,
     initial_value,
 ) -> None:
-    """Test unitless counter starting invalid keeps unit='' and MEASUREMENT and recovers."""
+    """Test unitless counter starting missing/non-finite recovers unit='' and MEASUREMENT."""
     data = load_json_object_fixture("api_data.json")
     data[DEVICE_ID][SENSOR_KEY]["unit"] = ""
     data[DEVICE_ID][SENSOR_KEY]["value"] = initial_value
@@ -204,8 +272,6 @@ async def test_sensor_unitless_counter_initial_invalid_recovers(
     )
     assert entity_id is not None
     entity = _get_sensor_entity(hass, entity_id)
-    assert entity.native_unit_of_measurement == ""
-    assert entity.state_class == SensorStateClass.MEASUREMENT
     assert entity.native_value is None
     assert hass.states.get(entity_id).state == STATE_UNKNOWN
 
@@ -221,6 +287,18 @@ async def test_sensor_unitless_counter_initial_invalid_recovers(
     assert entity.state_class == SensorStateClass.MEASUREMENT
     assert entity.native_value == 10.0
     assert hass.states.get(entity_id).state == "10.0"
+
+    for invalid_update in ("abc", True, float("nan"), float("inf")):
+        bad_data = load_json_object_fixture("api_data.json")
+        bad_data[DEVICE_ID][SENSOR_KEY]["unit"] = ""
+        bad_data[DEVICE_ID][SENSOR_KEY]["value"] = invalid_update
+        coordinator.data = bad_data
+        coordinator.async_update_listeners()
+        await hass.async_block_till_done()
+        assert entity.native_unit_of_measurement == ""
+        assert entity.state_class == SensorStateClass.MEASUREMENT
+        assert entity.native_value is None
+        assert hass.states.get(entity_id).state == STATE_UNKNOWN
 
 
 @pytest.mark.parametrize(

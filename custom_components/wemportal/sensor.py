@@ -115,10 +115,7 @@ class WemPortalSensor(WemPortalEntity, SensorEntity):
 
         val, uom = fix_value_and_uom(entity_data["value"], entity_data["unit"])
 
-        if uom is None and entity_data.get("unit") == "":
-            self._attr_native_unit_of_measurement = ""
-        else:
-            self._attr_native_unit_of_measurement = uom
+        self._attr_native_unit_of_measurement = uom
         self._attr_device_class = entity_data.get("device_class")
         self._attr_state_class = entity_data.get("state_class")
         self._attr_native_value = self._validated_native_value(val, uom)
@@ -140,11 +137,10 @@ class WemPortalSensor(WemPortalEntity, SensorEntity):
             entity_data = self.coordinator.data[self._device_id][self._data_key]
             val, uom = fix_value_and_uom(entity_data["value"], entity_data["unit"])
 
-            # set uom if it references a valid non-trivial unit of measurement
-            if uom is not None and uom != "":
+            # Trust fix_value_and_uom(): preserve "" for unitless numeric counters,
+            # without forcing "" onto non-numeric text/JSON sensors.
+            if uom is not None:
                 self._attr_native_unit_of_measurement = uom
-            elif entity_data.get("unit") == "":
-                self._attr_native_unit_of_measurement = ""
 
             self._attr_native_value = self._validated_native_value(val, uom)
 
