@@ -13,6 +13,7 @@ from pytest_homeassistant.common import (
 )
 
 from custom_components.wemportal.const import DOMAIN
+from custom_components.wemportal.exceptions import ParameterChangeError
 from custom_components.wemportal.number import WemPortalNumber
 
 DEVICE_ID = "1234"
@@ -300,3 +301,59 @@ async def test_number_huge_int_coordinator_update(
     ]
     assert len(platforms) == 1
     assert platforms[0].entities[entity_id].native_value is None
+
+
+async def test_number_set_value_service_call(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test number.set_value calls the API with parameter metadata and updates state."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "number", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{NUMBER_KEY}"
+    )
+    assert entity_id is not None
+
+    await hass.services.async_call(
+        "number",
+        "set_value",
+        {"entity_id": entity_id, "value": 22.5},
+        blocking=True,
+    )
+
+    mock_wemportal_api.change_value.assert_awaited_once_with(
+        DEVICE_ID, "Komfort", 1, 2, 22.5
+    )
+    assert hass.states.get(entity_id).state == "22.5"
+
+
+async def test_number_set_value_failure_preserves_state(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test number.set_value propagates API errors and keeps the previous state."""
+    mock_wemportal_api.change_value.side_effect = ParameterChangeError("boom")
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "number", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{NUMBER_KEY}"
+    )
+    assert entity_id is not None
+    assert hass.states.get(entity_id).state == "20.0"
+
+    with pytest.raises(ParameterChangeError):
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": entity_id, "value": 22.5},
+            blocking=True,
+        )
+
+    assert hass.states.get(entity_id).state == "20.0"

@@ -276,6 +276,94 @@ async def test_migrate_unique_ids_skips_invalid_siblings_on_first_device(
     mock_coordinator.async_refresh.assert_not_called()
 
 
+async def test_migrate_unique_ids_resolves_old_and_new_conflict(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test migrate_unique_ids drops the duplicate new entity and migrates the old entity."""
+    mock_config_entry.add_to_hass(hass)
+    entity_reg = er.async_get(hass)
+    old_id = f"{DEVICE_ID}-OutsideTemp"
+    new_id = f"{mock_config_entry.entry_id}:{DEVICE_ID}:OutsideTemp"
+    old_entity = entity_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        old_id,
+        config_entry=mock_config_entry,
+    )
+    new_entity = entity_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        new_id,
+        config_entry=mock_config_entry,
+    )
+
+    mock_coordinator = MagicMock(
+        data={
+            DEVICE_ID: {
+                "OutsideTemp": {
+                    "friendlyName": "Outside Temperature",
+                    "ParameterID": "Aussentemperatur",
+                    "platform": "sensor",
+                }
+            }
+        }
+    )
+
+    await migrate_unique_ids(hass, mock_config_entry, mock_coordinator)
+
+    assert entity_reg.async_get(new_entity.entity_id) is None
+    assert entity_reg.async_get(old_entity.entity_id).unique_id == new_id
+
+
+@pytest.mark.parametrize(
+    "legacy_template",
+    [
+        pytest.param("Outside Temperature", id="friendly_name"),
+        pytest.param("{device_id}-Outside Temperature", id="device_friendly_name"),
+        pytest.param("{entry_id}:{device_id}:Outside Temperature", id="scoped_friendly_name"),
+        pytest.param("Aussentemperatur", id="parameter_id"),
+        pytest.param("{device_id}-Aussentemperatur", id="device_parameter_id"),
+        pytest.param("{entry_id}:{device_id}:Aussentemperatur", id="scoped_parameter_id"),
+    ],
+)
+async def test_migrate_unique_ids_friendly_name_and_parameter_id_fallback(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    legacy_template: str,
+) -> None:
+    """Test legacy friendlyName and ParameterID unique IDs migrate to the current unique ID."""
+    mock_config_entry.add_to_hass(hass)
+    entity_reg = er.async_get(hass)
+    old_id = legacy_template.format(
+        entry_id=mock_config_entry.entry_id, device_id=DEVICE_ID
+    )
+    new_id = f"{mock_config_entry.entry_id}:{DEVICE_ID}:OutsideTemp"
+    entity = entity_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        old_id,
+        config_entry=mock_config_entry,
+    )
+
+    mock_coordinator = MagicMock(
+        data={
+            DEVICE_ID: {
+                "OutsideTemp": {
+                    "friendlyName": "Outside Temperature",
+                    "ParameterID": "Aussentemperatur",
+                    "platform": "sensor",
+                }
+            }
+        }
+    )
+
+    await migrate_unique_ids(hass, mock_config_entry, mock_coordinator)
+
+    assert entity_reg.async_get(entity.entity_id).unique_id == new_id
+    assert entity_reg.async_get_entity_id("sensor", DOMAIN, old_id) is None
+
+
 @pytest.mark.usefixtures("mock_wemportal_api")
 async def test_migrate_entry_v1_to_v2(hass: HomeAssistant) -> None:
     """Test a V1 config entry migrates to V2 and loads cleanly."""

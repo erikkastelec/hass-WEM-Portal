@@ -12,6 +12,7 @@ from pytest_homeassistant.common import (
 )
 
 from custom_components.wemportal.const import DOMAIN
+from custom_components.wemportal.exceptions import ParameterChangeError
 from custom_components.wemportal.select import WemPortalSelect
 
 DEVICE_ID = "1234"
@@ -300,3 +301,59 @@ async def test_select_malformed_coordinator_update(
     ]
     assert len(platforms) == 1
     assert platforms[0].entities[entity_id].current_option is None
+
+
+async def test_select_option_service_call(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test select.select_option calls the API with the option code and updates state."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "select", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SELECT_KEY}"
+    )
+    assert entity_id is not None
+
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": entity_id, "option": "Standby"},
+        blocking=True,
+    )
+
+    mock_wemportal_api.change_value.assert_awaited_once_with(
+        DEVICE_ID, "Betriebsart", 1, 2, 0
+    )
+    assert hass.states.get(entity_id).state == "Standby"
+
+
+async def test_select_option_failure_preserves_state(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test select.select_option propagates API errors and keeps the previous state."""
+    mock_wemportal_api.change_value.side_effect = ParameterChangeError("boom")
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "select", DOMAIN, f"{mock_config_entry.entry_id}:{DEVICE_ID}:{SELECT_KEY}"
+    )
+    assert entity_id is not None
+    assert hass.states.get(entity_id).state == "Automatic"
+
+    with pytest.raises(ParameterChangeError):
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": entity_id, "option": "Standby"},
+            blocking=True,
+        )
+
+    assert hass.states.get(entity_id).state == "Automatic"

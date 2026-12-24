@@ -12,9 +12,11 @@ from pytest_homeassistant.test_util.aiohttp import (
     AiohttpClientMocker,
     AiohttpClientMockResponse,
 )
+from yarl import URL as YarlURL
 
 from custom_components.wemportal.const import (
     API_DATA_ACCESS_READ_URL,
+    API_DATA_ACCESS_WRITE_URL,
     API_EVENT_TYPE_READ_URL,
     API_LOGIN_URL,
     API_REFRESH_URL,
@@ -2186,3 +2188,154 @@ async def test_get_circuit_times_skips_malformed_parameters(api: WemPortalApi) -
     assert mock_call.call_count == 2
     assert list(api.data["1234"]) == ["HK1-Heizprogramm1"]
     assert api.data["1234"]["HK1-Heizprogramm1"]["value"] == "Active"
+
+
+async def test_change_value_payload_and_error_wrapping(
+    api: WemPortalApi, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test change_value posts the expected payload and wraps HTTP errors."""
+    aioclient_mock.post(API_DATA_ACCESS_WRITE_URL, json={"Status": 0})
+
+    await api.change_value("1234", "Komfort", "1", "2", 21.5)
+
+    assert aioclient_mock.call_count == 1
+    assert aioclient_mock.mock_calls[0][2] == {
+        "DeviceID": 1234,
+        "Modules": [
+            {
+                "ModuleIndex": 1,
+                "ModuleType": 2,
+                "Parameters": [{"ParameterID": "Komfort", "NumericValue": 21.5}],
+            }
+        ],
+    }
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(API_DATA_ACCESS_WRITE_URL, status=500)
+
+    with pytest.raises(ParameterChangeError):
+        await api.change_value("1234", "Komfort", "1", "2", 21.5)
+
+
+async def test_make_api_call_stealthy_login_redirect_reauths(
+    api: WemPortalApi, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test HTTP 200 redirected to Account/Login triggers re-login and retry."""
+
+    async def redirect_to_login(method, url, data):
+        return AiohttpClientMockResponse(
+            method,
+            YarlURL("https://www.wemportal.com/Account/Login"),
+            status=200,
+            text="<html><body>Login</body></html>",
+        )
+
+    async def login() -> None:
+        aioclient_mock.clear_requests()
+        aioclient_mock.post(URL, json={"JobID": 9})
+
+    aioclient_mock.post(URL, side_effect=redirect_to_login)
+
+    with patch.object(api, "api_login", side_effect=login) as mock_login:
+        assert await api.make_api_call(URL, data={"DeviceID": 1}) == {"JobID": 9}
+
+    mock_login.assert_called_once()
+
+
+async def test_get_parameters_403_rate_limit_and_empty_module_removal(
+    api: WemPortalApi, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test 403 rate-limit strike handling and empty module removal in get_parameters."""
+    responses = iter(
+        [
+            (403, None),
+            (403, None),
+            (200, {"Parameters": [{"ParameterID": "Komfort", "DataType": 3}]}),
+            (200, {"Parameters": []}),
+        ]
+    )
+
+    async def handle_params(method, url, data):
+        status, payload = next(responses)
+        return AiohttpClientMockResponse(method, url, status=status, json=payload)
+
+    aioclient_mock.post(API_EVENT_TYPE_READ_URL, side_effect=handle_params)
+    api.data = {"1234": {"ConnectionStatus": 0}}
+    api.modules = {
+        "1234": {
+            (0, 9): {"Index": 0, "Type": 9, "Name": "Gerät 0"},
+            (1, 2): {"Index": 1, "Type": 2, "Name": "HK1"},
+            (2, 2): {"Index": 2, "Type": 2, "Name": "HK2"},
+            (3, 2): {"Index": 3, "Type": 2, "Name": "HK3"},
+        }
+    }
+
+    await api.get_parameters()
+
+    assert (0, 9) in api.modules["1234"]
+    assert (1, 2) in api.modules["1234"]
+    assert api.modules["1234"][(2, 2)]["parameters"] == {
+        "Komfort": {"ParameterID": "Komfort", "DataType": 3}
+    }
+    assert (3, 2) not in api.modules["1234"]
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(API_EVENT_TYPE_READ_URL, status=403)
+    api.modules = {
+        "1234": {
+            (0, 9): {"Index": 0, "Type": 9, "Name": "Gerät 0"},
+            (1, 2): {"Index": 1, "Type": 2, "Name": "HK1"},
+            (2, 2): {"Index": 2, "Type": 2, "Name": "HK2"},
+        }
+    }
+
+    with pytest.raises(ForbiddenError):
+        await api.get_parameters()
+
+
+def test_restore_and_update_parameter_cache_edge_cases(api: WemPortalApi) -> None:
+    """Test cache update skips offline devices and restore drops empty/stale entries."""
+    existing_cache = {
+        "1234": {
+            "signature": ["0-9-A.FWU"],
+            "parameters": {"0-9": {"Vorlauf": {"ParameterID": "Vorlauf", "DataType": 0}}},
+        }
+    }
+    api.parameter_cache = copy.deepcopy(existing_cache)
+    api.data = {"1234": {"ConnectionStatus": 50}}
+    api.device_modules = {"1234": [{"Index": 0, "Type": 9, "FWUVersion": "A.FWU"}]}
+    api.modules = {"1234": {(0, 9): {"Index": 0, "Type": 9, "Name": "Gerät 0"}}}
+
+    api._update_parameter_cache()
+
+    assert api.parameter_cache == existing_cache
+    assert api.parameter_cache_changed is False
+
+    api.device_modules = {
+        "1234": [
+            {"Index": 0, "Type": 9, "FWUVersion": "A.FWU"},
+            {"Index": 0, "Type": 2, "FWUVersion": ""},
+        ]
+    }
+    api.modules = {
+        "1234": {
+            (0, 9): {"Index": 0, "Type": 9, "Name": "Gerät 0"},
+            (0, 2): {"Index": 0, "Type": 2, "Name": "HZK0"},
+        }
+    }
+    api.parameter_cache = {
+        "1234": {
+            "signature": ["0-2-", "0-9-A.FWU"],
+            "parameters": {
+                "0-9": {},
+                "0-2": PARAMETERS,
+                "9-9": {"Old": {"ParameterID": "Old", "DataType": 0}},
+            },
+        }
+    }
+
+    api._restore_parameters()
+
+    assert api.modules["1234"] == {
+        (0, 2): {"Index": 0, "Type": 2, "Name": "HZK0", "parameters": PARAMETERS}
+    }

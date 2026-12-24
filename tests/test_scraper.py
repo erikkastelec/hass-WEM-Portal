@@ -93,6 +93,60 @@ async def test_login_failure_is_not_auth_error(
     assert exc_info.type is WemPortalError
 
 
+async def test_scrape_expert_page_flow(mock_session: MagicMock) -> None:
+    """Test scraping logs in, posts extracted tokens for the Expert tab, and parses values."""
+    main_page = _response(
+        text=(
+            "<html><body><form>"
+            '<input type="hidden" id="__VIEWSTATE" value="main-state"/>'
+            '<input type="hidden" id="__EVENTVALIDATION" value="main-validation"/>'
+            '<input type="hidden" id="__ECNPAGEVIEWSTATE" value="main-pageview"/>'
+            "</form></body></html>"
+        )
+    )
+    expert_page = _response(text=load_fixture("expert_page.html"))
+    mock_session.get.side_effect = [LOGIN_FORM, main_page]
+    mock_session.post.side_effect = [ACCEPTED, expert_page]
+
+    with patch("custom_components.wemportal.scraper.asyncio.sleep"):
+        result = await WemPortalScraper("user", "pass").scrape()
+
+    expert_call = mock_session.post.call_args_list[1]
+    assert expert_call.args[0] == WEB_MAIN_URL
+    expert_data = expert_call.kwargs["data"]
+    assert expert_data["__VIEWSTATE"] == "main-state"
+    assert expert_data["__EVENTVALIDATION"] == "main-validation"
+    assert expert_data["__ECNPAGEVIEWSTATE"] == "main-pageview"
+    assert expert_data["__EVENTTARGET"] == "ctl00$SubMenuControl1$subMenu"
+    assert expert_data["__EVENTARGUMENT"] == "3"
+
+    parsed = {
+        entry["friendlyName"]: (entry["value"], entry["unit"])
+        for entry in result.values()
+    }
+    assert parsed["System - Außentemperatur"] == (12.5, "°C")
+    assert parsed["System - Betriebsart"] == ("Automatik", None)
+
+
+async def test_scrape_expert_page_missing_viewstate(mock_session: MagicMock) -> None:
+    """Test a main page missing __VIEWSTATE raises WemPortalError, not AuthError."""
+    main_page = _response(
+        text=(
+            "<html><body><form>"
+            '<input type="hidden" id="__EVENTVALIDATION" value="main-validation"/>'
+            "</form></body></html>"
+        )
+    )
+    mock_session.get.side_effect = [LOGIN_FORM, main_page]
+    mock_session.post.side_effect = [ACCEPTED]
+
+    with patch("custom_components.wemportal.scraper.asyncio.sleep"):
+        with pytest.raises(WemPortalError) as exc_info:
+            await WemPortalScraper("user", "pass").scrape()
+
+    assert exc_info.type is WemPortalError
+
+
 @pytest.fixture(scope="module")
 def parsed_values() -> dict[str, tuple[float | str | None, str | None]]:
     """Return the parsed expert page as (value, unit) by friendly name."""

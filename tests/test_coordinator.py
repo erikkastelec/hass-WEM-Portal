@@ -2,7 +2,7 @@
 import copy
 import time
 from datetime import timedelta
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
@@ -188,6 +188,92 @@ async def test_maintenance_does_not_count_toward_recreate(
         assert coordinator.num_failed == 1
         assert coordinator.api is initial_api
         mock_create_api.assert_not_called()
+
+
+async def test_recreates_api_after_two_consecutive_failures(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test two consecutive WemPortalError updates recreate the API and recover."""
+    existing_data = {DEVICE_ID: {}}
+    parameter_cache = {"cached_param": 1}
+    mock_wemportal_api.data = existing_data
+    mock_wemportal_api.parameter_cache = parameter_cache
+
+    entity_id = await _setup(hass, mock_config_entry)
+    data = mock_wemportal_api.fetch_data.return_value
+    coordinator = mock_config_entry.runtime_data.coordinator
+    initial_api = coordinator.api
+
+    new_api = MagicMock()
+    new_api.data = existing_data
+    new_api.parameter_cache = parameter_cache
+    new_api.parameter_cache_changed = False
+    new_api.fetch_data = AsyncMock(return_value=data)
+
+    mock_wemportal_api.fetch_data.side_effect = WemPortalError("Server error")
+    with patch.object(coordinator, "_create_api", return_value=new_api) as mock_create_api:
+        await _tick(hass, freezer, timedelta(seconds=1))
+        assert coordinator.num_failed == 1
+        assert coordinator.api is initial_api
+        assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+        mock_create_api.assert_not_called()
+
+        await _tick(hass, freezer, UPDATE_INTERVAL)
+        assert coordinator.num_failed == 2
+        mock_create_api.assert_called_once_with(existing_data, parameter_cache)
+        assert coordinator.api is new_api
+        assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+
+        await _tick(hass, freezer, UPDATE_INTERVAL)
+        new_api.fetch_data.assert_awaited_once()
+        assert coordinator.num_failed == 0
+        assert hass.states.get(entity_id).state == "21.5"
+
+
+async def test_backoff_skips_fetch_after_three_failures(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry: MockConfigEntry,
+    mock_wemportal_api: MagicMock,
+) -> None:
+    """Test polling backs off after 3 failures and resumes after the API scan interval."""
+    now = [1000.0]
+    with patch(
+        "custom_components.wemportal.coordinator.monotonic",
+        side_effect=lambda: now[0],
+    ):
+        entity_id = await _setup(hass, mock_config_entry)
+        data = mock_wemportal_api.fetch_data.return_value
+        coordinator = mock_config_entry.runtime_data.coordinator
+
+        mock_wemportal_api.fetch_data.side_effect = WemPortalError("Server error")
+        for expected_failures in (1, 2, 3):
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert coordinator.num_failed == expected_failures
+
+        assert mock_wemportal_api.fetch_data.call_count == 4
+        assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+
+        # Within DEFAULT_CONF_SCAN_INTERVAL_API_VALUE, refresh should skip fetch_data
+        now[0] += DEFAULT_CONF_SCAN_INTERVAL_API_VALUE - 1
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert mock_wemportal_api.fetch_data.call_count == 4
+        assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+
+        # Once past DEFAULT_CONF_SCAN_INTERVAL_API_VALUE, polling resumes and recovers
+        now[0] += 2
+        mock_wemportal_api.fetch_data.side_effect = None
+        mock_wemportal_api.fetch_data.return_value = data
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert mock_wemportal_api.fetch_data.call_count == 5
+        assert coordinator.num_failed == 0
+        assert hass.states.get(entity_id).state == "21.5"
 
 
 async def test_disabled_devices_not_fetched(

@@ -138,6 +138,116 @@ async def test_form_maintenance(hass: HomeAssistant) -> None:
     assert result2["errors"] == {"base": "cannot_connect"}
 
 
+async def test_form_already_configured(hass: HomeAssistant) -> None:
+    """Test configuring a username that is already set up aborts."""
+    MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={CONF_USERNAME: "test-username", CONF_PASSWORD: "existing-password"},
+    ).add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    with patch(
+        "custom_components.wemportal.wemportalapi.WemPortalApi.api_login",
+        return_value=True,
+    ):
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "test-username",
+                CONF_PASSWORD: "test-password",
+                CONF_MODE: "api",
+            },
+        )
+
+    assert result2["type"] is FlowResultType.ABORT
+    assert result2["reason"] == "already_configured"
+
+
+async def test_form_api_auth_error_falls_back_to_web_login(hass: HomeAssistant) -> None:
+    """Test api mode falls back to web login when API login raises AuthError."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    with patch(
+        "custom_components.wemportal.wemportalapi.WemPortalApi.api_login",
+        side_effect=AuthError,
+    ) as mock_api_login, patch(
+        "custom_components.wemportal.config_flow.WemPortalScraper.login"
+    ) as mock_web_login:
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "test-username",
+                CONF_PASSWORD: "test-password",
+                CONF_MODE: "api",
+            },
+        )
+
+    mock_api_login.assert_awaited_once()
+    mock_web_login.assert_awaited_once()
+    assert result2["type"] is FlowResultType.CREATE_ENTRY
+    assert result2["title"] == "test-username"
+
+
+async def test_form_web_mode_uses_only_scraper(hass: HomeAssistant) -> None:
+    """Test web mode skips the mobile API login and only checks the web login."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    with patch(
+        "custom_components.wemportal.wemportalapi.WemPortalApi.api_login"
+    ) as mock_api_login, patch(
+        "custom_components.wemportal.config_flow.WemPortalScraper.login"
+    ) as mock_web_login:
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "test-username",
+                CONF_PASSWORD: "test-password",
+                CONF_MODE: "web",
+            },
+        )
+
+    mock_api_login.assert_not_called()
+    mock_web_login.assert_awaited_once()
+    assert result2["type"] is FlowResultType.CREATE_ENTRY
+    assert result2["data"][CONF_MODE] == "web"
+
+
+async def test_reauth_api_mode(hass: HomeAssistant) -> None:
+    """Test reauth in api mode verifies credentials via api_login and updates password."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={CONF_USERNAME: "test-username", CONF_PASSWORD: "old-password"},
+        options={CONF_MODE: "api"},
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+
+    with patch(
+        "custom_components.wemportal.wemportalapi.WemPortalApi.api_login",
+        return_value=True,
+    ) as mock_api_login:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "new-password"}
+        )
+
+    mock_api_login.assert_awaited_once()
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_PASSWORD] == "new-password"
+
+
 @pytest.mark.parametrize(
     ("side_effect", "error"),
     [
